@@ -192,6 +192,10 @@
     if (badgeText && currentUser) {
       badgeText.textContent = `${currentUser.nombre} (${currentUser.email})`;
     }
+    const mobileUserEl = document.getElementById('mobile-sidebar-user');
+    if (mobileUserEl && currentUser) {
+      mobileUserEl.textContent = `👤 ${currentUser.nombre} (${currentUser.email})`;
+    }
   }
 
   function loginUser(userObj) {
@@ -865,6 +869,42 @@
     auditoria: { title: 'Monitor de Auditoría', subtitle: 'Histórico de movimientos registrado por usuario, fecha y hora' }
   };
 
+  function closeMobileSidebar() {
+    const container = document.querySelector('.app-container');
+    if (container) container.classList.remove('mobile-sidebar-open');
+  }
+
+  function applyMobileTableCards(scopeEl = document) {
+    if (!scopeEl) return;
+    const tables = scopeEl.querySelectorAll('table.table');
+    tables.forEach(table => {
+      table.classList.add('mobile-cards');
+      const parentCard = table.closest('.card');
+      if (parentCard && parentCard.id !== 'card-salidas-pendientes' && !parentCard.closest('#view-dashboard')) {
+        parentCard.classList.add('mobile-table-card-wrapper');
+      }
+
+      const headers = Array.from(table.querySelectorAll('thead th')).map(th => {
+        const clone = th.cloneNode(true);
+        clone.querySelectorAll('.badge, .badge-info').forEach(b => b.remove());
+        return (clone.textContent || '').replace(/\s+/g, ' ').trim();
+      });
+
+      const rows = table.querySelectorAll('tbody tr');
+      rows.forEach(tr => {
+        const cells = tr.querySelectorAll('td');
+        cells.forEach((td, idx) => {
+          if (td.hasAttribute('colspan')) return;
+          const label = headers[idx] || '';
+          if (label) td.setAttribute('data-label', label);
+          if (label.toLowerCase().includes('acci')) {
+            td.classList.add('mobile-actions-cell');
+          }
+        });
+      });
+    });
+  }
+
   function switchTab(tabId) {
     activeTabId = tabId;
     tabButtons.forEach(btn => {
@@ -874,6 +914,22 @@
         btn.classList.remove('active');
       }
     });
+
+    // Sincronizar barra de navegación inferior móvil
+    const mobileNavBtns = document.querySelectorAll('#mobile-bottom-nav .mobile-nav-btn[data-tab]');
+    const btnMobileMore = document.getElementById('btn-mobile-more');
+    let matchedBottomTab = false;
+    mobileNavBtns.forEach(btn => {
+      if (btn.dataset.tab === tabId) {
+        btn.classList.add('active');
+        matchedBottomTab = true;
+      } else {
+        btn.classList.remove('active');
+      }
+    });
+    if (btnMobileMore) {
+      btnMobileMore.classList.toggle('active', !matchedBottomTab);
+    }
 
     viewSections.forEach(sec => {
       if (sec.id === `view-${tabId}`) {
@@ -887,6 +943,10 @@
       pageTitle.textContent = TAB_TITLES[tabId].title;
       pageSubtitle.textContent = TAB_TITLES[tabId].subtitle;
     }
+
+    closeMobileSidebar();
+    const contentBody = document.querySelector('.content-body');
+    if (contentBody) contentBody.scrollTop = 0;
 
     renderView(tabId);
   }
@@ -906,8 +966,11 @@
       case 'auditoria': renderAuditoria(); break;
       default: renderDashboard(); break;
     }
+    const activeViewEl = document.getElementById(`view-${tabId}`);
+    if (activeViewEl) {
+      applyMobileTableCards(activeViewEl);
+    }
     requestAnimationFrame(() => {
-      const activeViewEl = document.getElementById(`view-${tabId}`);
       if (window.lucide && activeViewEl) {
         window.lucide.createIcons({ scope: activeViewEl });
       }
@@ -1197,6 +1260,7 @@
         `;
       });
       tbodyDetail.innerHTML = tableHtml;
+      applyMobileTableCards(document.getElementById('dash-subtab-evolucion'));
     }
   }
 
@@ -5031,26 +5095,92 @@
   window.closeModal = closeModal;
   window.performLogin = performLogin;
 
-  // --- SIDEBAR TOGGLE ---
+  // --- SIDEBAR TOGGLE & MOBILE NAVIGATION ---
   const btnToggleSidebar = document.getElementById('btn-toggle-sidebar');
+  const sidebarBackdrop = document.getElementById('sidebar-backdrop');
+  const btnCloseSidebarMobile = document.getElementById('btn-close-sidebar-mobile');
+  const btnMobileMore = document.getElementById('btn-mobile-more');
+
+  function toggleMobileOrDesktopSidebar() {
+    const container = document.querySelector('.app-container');
+    if (!container) return;
+    if (window.innerWidth <= 768) {
+      container.classList.toggle('mobile-sidebar-open');
+    } else {
+      const isCollapsed = container.classList.toggle('sidebar-collapsed');
+      localStorage.setItem('cavacontrol_sidebar_collapsed', isCollapsed ? 'true' : 'false');
+    }
+  }
+
   if (btnToggleSidebar) {
-    if (localStorage.getItem('cavacontrol_sidebar_collapsed') === 'true') {
+    if (window.innerWidth > 768 && localStorage.getItem('cavacontrol_sidebar_collapsed') === 'true') {
       const container = document.querySelector('.app-container');
       if (container) container.classList.add('sidebar-collapsed');
     }
-    btnToggleSidebar.addEventListener('click', () => {
+    btnToggleSidebar.addEventListener('click', toggleMobileOrDesktopSidebar);
+  }
+
+  if (sidebarBackdrop) {
+    sidebarBackdrop.addEventListener('click', closeMobileSidebar);
+  }
+  if (btnCloseSidebarMobile) {
+    btnCloseSidebarMobile.addEventListener('click', closeMobileSidebar);
+  }
+  if (btnMobileMore) {
+    btnMobileMore.addEventListener('click', () => {
       const container = document.querySelector('.app-container');
-      if (container) {
-        const isCollapsed = container.classList.toggle('sidebar-collapsed');
-        localStorage.setItem('cavacontrol_sidebar_collapsed', isCollapsed ? 'true' : 'false');
+      if (container) container.classList.toggle('mobile-sidebar-open');
+    });
+  }
+
+  document.querySelectorAll('#mobile-bottom-nav .mobile-nav-btn[data-tab]').forEach(btn => {
+    btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+  });
+
+  function initMobileFilterToggles() {
+    document.querySelectorAll('.filter-bar').forEach(bar => {
+      if (bar.previousElementSibling && bar.previousElementSibling.classList.contains('mobile-filter-toggle')) {
+        return;
       }
+      const toggleBtn = document.createElement('button');
+      toggleBtn.type = 'button';
+      toggleBtn.className = 'mobile-filter-toggle';
+      toggleBtn.innerHTML = `
+        <span style="display:inline-flex; align-items:center; gap:0.45rem;">
+          <i data-lucide="sliders-horizontal"></i> Filtros y Orden
+        </span>
+        <span class="mobile-filter-toggle-state" style="font-size:0.78rem; color:var(--gold-accent);">Mostrar ▾</span>
+      `;
+      toggleBtn.addEventListener('click', () => {
+        const isOpen = bar.classList.toggle('mobile-filters-open');
+        const st = toggleBtn.querySelector('.mobile-filter-toggle-state');
+        if (st) st.textContent = isOpen ? 'Ocultar ▴' : 'Mostrar ▾';
+      });
+      bar.parentNode.insertBefore(toggleBtn, bar);
+      if (window.lucide) window.lucide.createIcons({ scope: toggleBtn });
     });
   }
 
   // ==========================================================================
-  // CAVABOT - ASISTENTE INTELIGENTE CHATBOT ENGINE
+  // CAVABOT - ASISTENTE INTELIGENTE CON IA GEMINI 2.5 + CONTEXTO LIVE COMPLETO
   // ==========================================================================
   let cavabotHistory = [];
+
+  function applyCavaBotVisibility() {
+    const isHidden = localStorage.getItem('cavabot_hidden') === 'true';
+    const trigger = document.getElementById('cavabot-trigger');
+    const panel = document.getElementById('cavabot-panel');
+    const restoreBtn = document.getElementById('btn-restore-cavabot');
+    if (trigger) trigger.style.display = isHidden ? 'none' : '';
+    if (panel && isHidden) panel.classList.remove('active');
+    if (restoreBtn) restoreBtn.style.display = isHidden ? 'inline-flex' : 'none';
+  }
+
+  window.setCavaBotHidden = function (hidden) {
+    localStorage.setItem('cavabot_hidden', hidden ? 'true' : 'false');
+    applyCavaBotVisibility();
+    showToast(hidden ? 'CavaBot ocultado. Podés reactivarlo desde el menú lateral.' : 'CavaBot activado nuevamente.', 'info');
+  };
 
   window.toggleCavaBot = function () {
     const panel = document.getElementById('cavabot-panel');
@@ -5063,8 +5193,8 @@
       }
       setTimeout(() => {
         const input = document.getElementById('cavabot-input');
-        if (input) input.focus();
-      }, 300);
+        if (input && window.innerWidth > 768) input.focus();
+      }, 280);
     }
   };
 
@@ -5079,14 +5209,19 @@
     const msgs = document.getElementById('cavabot-messages');
     if (!msgs) return;
     const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const hasKey = !!(localStorage.getItem('cavabot_gemini_api_key') || '').trim();
+    const statusBadge = hasKey
+      ? `<span class="badge badge-success" style="margin-bottom:0.5rem;">✨ IA Real Activa (Gemini 2.5 Flash)</span>`
+      : `<span class="badge badge-warning" style="margin-bottom:0.5rem;">⚠️ Sin clave Gemini — Modo Básico Local</span>`;
+
     const welcomeHtml = `
       <div class="cavabot-msg cavabot-msg-bot">
         <div class="cavabot-bubble">
-          👋 ¡Hola! Soy <strong>CavaBot</strong>, tu asistente inteligente de <strong>BORRA CavaControl</strong>.
+          <div>${statusBadge}</div>
+          👋 ¡Hola! Soy <strong>CavaBot</strong>, tu analista IA de <strong>BORRA CavaControl</strong>.
           <br><br>
-          Puedo responder tus consultas sobre ventas, facturación por quincenas o meses, stock de vinos, clientes, membresías y valoración de tu cava en tiempo real.
-          <br><br>
-          <em>Hacé clic en alguno de los botones sugeridos o escribí tu pregunta abajo.</em>
+          Ahora analizo tu base completa en tiempo real: stock exacto por vino, costos PEPS, evolución mes a mes, márgenes, membresías, pendientes de pago/entrega y clientes. Además recuerdo el hilo de la conversación para que me hagas preguntas de seguimiento.
+          ${!hasKey ? `<br><br><button class="btn btn-sm btn-primary" onclick="window.openCavaBotSettings()"><i data-lucide="key"></i> Configurar clave Gemini (Gratis)</button>` : ''}
         </div>
         <div class="cavabot-msg-time">${timeStr}</div>
       </div>
@@ -5097,93 +5232,347 @@
 
   window.openCavaBotSettings = function () {
     const currentKey = localStorage.getItem('cavabot_gemini_api_key') || '';
+    const isHidden = localStorage.getItem('cavabot_hidden') === 'true';
     const html = `
       <form id="form-cavabot-settings">
         <div class="form-group">
-          <label><i data-lucide="key"></i> Clave de API de Google Gemini AI (100% Gratuita)</label>
+          <label><i data-lucide="key"></i> Clave de API de Google Gemini (Gemini 2.5 Flash)</label>
           <input type="password" id="cavabot-key-input" class="form-control" value="${currentKey}" placeholder="Ej: AIzaSy...">
           <small class="text-muted" style="display:block; margin-top:0.4rem;">
-            💡 Obtené tu clave 100% gratuita en 10 segundos registrándote en <a href="https://aistudio.google.com/app/apikey" target="_blank" style="color:var(--gold-accent); text-decoration:underline;">Google AI Studio</a>.
+            💡 Obtené o verificá tu clave gratuita en <a href="https://aistudio.google.com/app/apikey" target="_blank" style="color:var(--gold-accent); text-decoration:underline;">Google AI Studio</a>. Se usa el motor <strong>Gemini 2.5 Flash</strong> con memoria de conversación y todos los datos en vivo.
           </small>
+        </div>
+        <div class="form-group" style="padding:0.75rem; background:rgba(255,255,255,0.03); border:1px solid var(--border-color); border-radius:var(--radius-md);">
+          <label class="checkbox-label" style="font-weight:500;">
+            <input type="checkbox" id="cavabot-hide-toggle" ${isHidden ? 'checked' : ''}>
+            <span>Ocultar el botón flotante de CavaBot (podés volver a activarlo desde el menú)</span>
+          </label>
         </div>
         <div class="modal-actions">
           <button type="button" class="btn btn-secondary" onclick="window.closeModal()">Cancelar</button>
-          <button type="submit" class="btn btn-primary">Guardar Clave de IA</button>
+          <button type="submit" class="btn btn-primary">Guardar Configuración</button>
         </div>
       </form>
     `;
-    openModal('🤖 Configuración de Inteligencia Artificial (CavaBot)', html);
+    openModal('🤖 Configuración de CavaBot IA', html);
 
     document.getElementById('form-cavabot-settings').addEventListener('submit', (e) => {
       e.preventDefault();
       const val = document.getElementById('cavabot-key-input').value.trim();
+      const hideChecked = document.getElementById('cavabot-hide-toggle').checked;
       localStorage.setItem('cavabot_gemini_api_key', val);
+      localStorage.setItem('cavabot_hidden', hideChecked ? 'true' : 'false');
+      applyCavaBotVisibility();
       closeModal();
-      showToast(val ? 'Clave de IA de Gemini configurada correctamente.' : 'Clave de IA removida.', val ? 'success' : 'info');
+      if (!hideChecked) {
+        const msgs = document.getElementById('cavabot-messages');
+        if (msgs && msgs.children.length <= 1) renderCavaBotWelcome();
+      }
+      showToast(val ? 'Configuración guardada. CavaBot IA (Gemini 2.5) listo.' : 'Configuración guardada.', 'success');
     });
   };
 
+  function buildCavaBotContext() {
+    const now = new Date();
+    const todayStr = now.toISOString().split('T')[0];
+    const currentMonth = now.getMonth();
+
+    const artMap = new Map((state.articulos || []).map(a => [String(a.id), a]));
+    const cliMap = new Map((state.clientes || []).map(c => [String(c.id), c]));
+    const provMap = new Map((state.proveedores || []).map(p => [String(p.id), p]));
+
+    // 1. Resumen mensual exacto
+    const monthly = getMonthlyEvolutionData();
+    const monthlyLines = monthly.map(m => {
+      const tot = m.membElite + m.membSeleccion + m.ventasBotella;
+      const margen = tot > 0 ? Math.round((m.gananciaNominal / tot) * 100) : 0;
+      return `- ${m.name} (${m.key}): Élite $${Math.round(m.membElite)} | Selección $${Math.round(m.membSeleccion)} | Botellas $${Math.round(m.ventasBotella)} | Total Facturado $${Math.round(tot)} | Ganancia PEPS $${Math.round(m.gananciaNominal)} (${margen}%) | ${m.botellasTotal} bot.`;
+    });
+
+    // 2. Inventario y precios por artículo
+    let totalStockBot = 0;
+    let totalStockVal = 0;
+    const stockLines = getSortedArticulos().map(a => {
+      const m = getArticuloMetrics(a.id);
+      totalStockBot += m.stock;
+      const valFifo = m.valorInventarioFifo !== undefined ? m.valorInventarioFifo : (m.stock * m.ultimoCostoUnitario);
+      totalStockVal += valFifo;
+      const lastEnt = [...(state.entradas || [])]
+        .filter(e => String(e.articuloId) === String(a.id))
+        .sort((x, y) => (Number(y.numeroCompra) || 0) - (Number(x.numeroCompra) || 0))[0];
+      const pvPub = lastEnt ? (Number(lastEnt.precioVentaPublico) || 0) : 0;
+      const pvClub = lastEnt ? (Number(lastEnt.precioVentaClub) || 0) : 0;
+      return `- ${a.bodega} - ${a.etiqueta} (${a.cepa}) | Stock:${m.stock} bot (UxB:${a.uxb}) | CostoUnit:$${Math.round(m.ultimoCostoUnitario)} | ValStock:$${Math.round(valFifo)} | PvPub:$${Math.round(pvPub)} | PvClub:$${Math.round(pvClub)}${a.noReponer ? ' [NO REPONER]' : ''}`;
+    });
+
+    // 3. Clientes + totales históricos
+    const clientSpend = new Map();
+    (state.salidas || []).forEach(s => {
+      const cid = String(s.clienteId);
+      const curr = clientSpend.get(cid) || { total: 0, bot: 0, ops: 0, lastDate: '' };
+      curr.total += (Number(s.precioUnitario) || 0) * (Number(s.cantidadBotellas) || 0);
+      curr.bot += (Number(s.cantidadBotellas) || 0);
+      curr.ops += 1;
+      const d = String(s.fecha || '').substring(0, 10);
+      if (d > curr.lastDate) curr.lastDate = d;
+      clientSpend.set(cid, curr);
+    });
+
+    const clientLines = (state.clientes || []).map(c => {
+      const tipo = getClienteMembresiaTipo(c) || 'Sin Membresía';
+      const st = clientSpend.get(String(c.id)) || { total: 0, bot: 0, ops: 0, lastDate: '-' };
+      const bParsed = parseBirthDate(c.fechaNacimiento);
+      const isBdayMonth = bParsed && bParsed.month === currentMonth ? ' [CUMPLE ESTE MES]' : '';
+      return `- ${c.nombre} ${c.apellido} | ${tipo} | TotalComprado:$${Math.round(st.total)} (${st.bot} bot, últ:${st.lastDate}) | Loc:${c.localidad || '-'}, ${c.provincia || '-'} | Nac:${c.fechaNacimiento || '-'}${isBdayMonth}`;
+    });
+
+    // 4. Membresías
+    const membLines = (state.membresias || []).map(m => {
+      const calc = getMembresiaCalculations(m);
+      const vigente = isMembresiaVigente(m) ? 'Vigente' : 'Vencida';
+      const vinos = calc.items.map(it => {
+        const a = artMap.get(String(it.articuloId));
+        return `${it.cantidad}x ${a ? a.bodega + ' ' + a.etiqueta : it.articuloId}`;
+      }).join(', ');
+      return `- [${m.tipo || 'Selección'}] ${m.codigo} "${m.descripcion}" | $${Math.round(m.precio || 0)} | ${calc.totalBotellas} bot | ${m.fechaDesde} a ${m.fechaHasta} (${vigente}) | Vinos: ${vinos}`;
+    });
+
+    // 5. Pendientes de pago o entrega
+    const pendGroups = new Map();
+    (state.salidas || []).filter(s => s.pagado === false || s.entregado === false).forEach(s => {
+      const k = getSalidaTransKey(s);
+      if (!pendGroups.has(k)) pendGroups.set(k, []);
+      pendGroups.get(k).push(s);
+    });
+    const pendLines = Array.from(pendGroups.values()).map(items => {
+      const f = items[0];
+      const cli = cliMap.get(String(f.clienteId));
+      const cName = cli ? `${cli.nombre} ${cli.apellido}` : f.clienteId;
+      const tot = items.reduce((acc, i) => acc + (Number(i.precioUnitario) || 0) * (Number(i.cantidadBotellas) || 0), 0);
+      const bot = items.reduce((acc, i) => acc + (Number(i.cantidadBotellas) || 0), 0);
+      return `- ${f.fecha} | ${cName} | ${f.tipoVenta} (${f.detalle || ''}) | ${bot} bot | $${Math.round(tot)} | Pagado:${f.pagado !== false ? 'SI' : 'NO'} | Entregado:${f.entregado !== false ? 'SI' : 'NO'}`;
+    });
+
+    // 6. Proveedores
+    const provLines = (state.proveedores || []).map(p => {
+      const compras = (state.entradas || []).filter(e => String(e.proveedorId) === String(p.id));
+      const inv = compras.reduce((acc, e) => {
+        const isBot = e.unidadEntrada === 'BOTELLA';
+        const pc = Number(e.precioCaja) || 0;
+        const ad = Number(e.costoAdicionalCaja) || 0;
+        return acc + (isBot ? (Number(e.unidadesSumadas) || 0) * (pc + ad) : (Number(e.cantidadCajas) || 0) * (pc + ad));
+      }, 0);
+      return `- ${p.nombre} | ${compras.length} compras | Inversión total: $${Math.round(inv)}`;
+    });
+
+    // 7. Últimas 180 salidas con nombres resueltos
+    const sortedSalidas = [...(state.salidas || [])].sort((a, b) => String(b.fecha || '').localeCompare(String(a.fecha || '')));
+    const salLines = sortedSalidas.slice(0, 180).map(s => {
+      const cli = cliMap.get(String(s.clienteId));
+      const art = artMap.get(String(s.articuloId));
+      const cName = cli ? `${cli.nombre} ${cli.apellido}` : 'N/A';
+      const aName = art ? `${art.bodega} ${art.etiqueta}` : 'N/A';
+      const tot = (Number(s.precioUnitario) || 0) * (Number(s.cantidadBotellas) || 0);
+      return `- ${s.fecha} | ${cName} | ${s.tipoVenta} | ${aName} | ${s.cantidadBotellas} bot | Total:$${Math.round(tot)} | GanPEPS:$${Math.round(Number(s.gananciaNominal) || 0)}`;
+    });
+
+    // 8. Últimas 80 entradas con nombres resueltos
+    const sortedEntradas = [...(state.entradas || [])].sort((a, b) => (Number(b.numeroCompra) || 0) - (Number(a.numeroCompra) || 0));
+    const entLines = sortedEntradas.slice(0, 80).map(e => {
+      const art = artMap.get(String(e.articuloId));
+      const prov = provMap.get(String(e.proveedorId));
+      const aName = art ? `${art.bodega} ${art.etiqueta}` : 'N/A';
+      const pName = prov ? prov.nombre : 'N/A';
+      return `- Compra #${e.numeroCompra} (${e.fecha}) | ${aName} | Prov:${pName} | +${e.unidadesSumadas} bot | Precio:${e.precioCaja} (${e.unidadEntrada || 'CAJA'}) + Adic:${e.costoAdicionalCaja || 0}`;
+    });
+
+    return [
+      `FECHA HOY: ${todayStr}`,
+      `RESUMEN GLOBAL: ${totalStockBot} botellas en cava | Valoración stock: $${Math.round(totalStockVal)} | ${(state.articulos || []).length} vinos | ${(state.clientes || []).length} clientes | ${(state.salidas || []).length} registros de ventas | ${pendLines.length} ventas pendientes de cobro/entrega.`,
+      `\nEVOLUCIÓN MENSUAL:\n${monthlyLines.join('\n') || 'Sin datos'}`,
+      `\nPENDIENTES DE PAGO O ENTREGA (${pendLines.length}):\n${pendLines.join('\n') || 'Ninguno'}`,
+      `\nCATÁLOGO Y STOCK ACTUAL (${stockLines.length}):\n${stockLines.join('\n')}`,
+      `\nMEMBRESÍAS (${membLines.length}):\n${membLines.join('\n')}`,
+      `\nCLIENTES (${clientLines.length}):\n${clientLines.join('\n')}`,
+      `\nPROVEEDORES (${provLines.length}):\n${provLines.join('\n')}`,
+      `\nÚLTIMAS VENTAS / SALIDAS (${salLines.length} de ${(state.salidas || []).length}):\n${salLines.join('\n')}`,
+      `\nÚLTIMAS COMPRAS / ENTRADAS (${entLines.length} de ${(state.entradas || []).length}):\n${entLines.join('\n')}`
+    ].join('\n');
+  }
+
+  function formatCavaBotMarkdownToHtml(text) {
+    if (!text) return '';
+    let s = String(text).trim();
+    s = s.replace(/^```(?:html)?\s*/i, '').replace(/\s*```$/, '');
+    if (/<table|<ul|<div/i.test(s)) {
+      return s.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+    }
+    const lines = s.split('\n');
+    const out = [];
+    let inUl = false;
+    lines.forEach(line => {
+      const t = line.trim();
+      if (t.startsWith('- ') || t.startsWith('* ')) {
+        if (!inUl) {
+          out.push('<ul style="padding-left:1.2rem; margin:0.4rem 0;">');
+          inUl = true;
+        }
+        const item = t.slice(2)
+          .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+          .replace(/\*(.+?)\*/g, '<em>$1</em>');
+        out.push(`<li>${item}</li>`);
+      } else {
+        if (inUl) {
+          out.push('</ul>');
+          inUl = false;
+        }
+        if (t.startsWith('### ')) {
+          out.push(`<div style="font-weight:700; color:var(--gold-accent); margin-top:0.5rem;">${t.slice(4).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')}</div>`);
+        } else if (t.startsWith('## ')) {
+          out.push(`<div style="font-weight:700; color:var(--gold-accent); font-size:0.95rem; margin-top:0.5rem;">${t.slice(3).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')}</div>`);
+        } else if (t === '') {
+          out.push('<br>');
+        } else {
+          const p = t
+            .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+            .replace(/\*(.+?)\*/g, '<em>$1</em>');
+          out.push(`${p}<br>`);
+        }
+      }
+    });
+    if (inUl) out.push('</ul>');
+    return out.join('');
+  }
+
+  async function callGeminiDirectFromBrowser(promptText, apiKey, contextSummary, history) {
+    const todayStr = new Date().toISOString().split('T')[0];
+    const systemInstruction =
+      `Eres CavaBot, el analista de negocios e Inteligencia Artificial de BORRA - Vinos de Selección (CavaControl). Fecha actual: ${todayStr}.\n` +
+      `Debes razonar, cruzar datos, detectar oportunidades comerciales, analizar márgenes, stock, reposición, clientes, estacionalidad y responder con precisión absoluta usando exclusivamente los datos reales provistos.\n\n` +
+      `REGLAS:\n` +
+      `1. Responde en español argentino, claro, directo, analítico y accionable.\n` +
+      `2. No inventes datos ni cifras. Si un dato no figura en el contexto, aclaralo.\n` +
+      `3. Verifica todos los cálculos (sumas, márgenes, comparativas) con exactitud.\n` +
+      `4. Formatea importes en Pesos Argentinos ($) con separador de miles (ej: $125.400).\n` +
+      `5. Usa negritas (**texto**), viñetas cortas o tablas HTML (<table class='cavabot-table'>) cuando ayude.\n\n` +
+      `=== DATOS EN VIVO DEL NEGOCIO ===\n${contextSummary}`;
+
+    const contents = [];
+    (history || []).slice(-8).forEach(h => {
+      if (h && h.text) {
+        contents.push({ role: h.role === 'model' ? 'model' : 'user', parts: [{ text: h.text }] });
+      }
+    });
+    contents.push({ role: 'user', parts: [{ text: promptText }] });
+
+    const payload = {
+      system_instruction: { parts: [{ text: systemInstruction }] },
+      contents,
+      generationConfig: { temperature: 0.25, maxOutputTokens: 2048 }
+    };
+
+    const modelsToTry = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-2.5-flash-lite'];
+    let lastError = 'No se pudo conectar con Google Gemini.';
+
+    for (const modelName of modelsToTry) {
+      try {
+        const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(apiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          }
+        );
+        const body = await res.json().catch(() => ({}));
+        if (res.ok && body.candidates && body.candidates[0]) {
+          const parts = body.candidates[0].content && body.candidates[0].content.parts ? body.candidates[0].content.parts : [];
+          const replyText = parts.filter(p => p && p.text && !p.thought).map(p => p.text).join('\n').trim();
+          if (replyText) {
+            return { success: true, model: modelName, rawText: replyText, reply: formatCavaBotMarkdownToHtml(replyText) };
+          }
+        }
+        const errMsg = (body && body.error && body.error.message) ? body.error.message : `HTTP ${res.status}`;
+        lastError = `${modelName}: ${errMsg}`;
+        if (res.status === 400 || res.status === 401 || res.status === 403) break;
+      } catch (err) {
+        lastError = `${modelName}: ${err.message}`;
+      }
+    }
+    return { success: false, error: lastError };
+  }
+
   window.askCavaBot = async function (promptText) {
     if (!promptText || !promptText.trim()) return;
+    const cleanPrompt = promptText.trim();
     const input = document.getElementById('cavabot-input');
     if (input) input.value = '';
 
-    appendCavaBotMessage(promptText, 'user');
+    appendCavaBotMessage(cleanPrompt, 'user');
 
-    const apiKey = localStorage.getItem('cavabot_gemini_api_key') || '';
+    const apiKey = (localStorage.getItem('cavabot_gemini_api_key') || '').trim();
 
     if (apiKey) {
-      const typingDiv = appendCavaBotMessage('✨ <em>CavaBot con IA de Gemini está analizando tus datos en vivo...</em>', 'bot');
+      const typingDiv = appendCavaBotMessage('✨ <em>Gemini 2.5 está analizando tu cava, ventas y clientes...</em>', 'bot');
+      const contextSummary = buildCavaBotContext();
+      let result = null;
+
       try {
         const res = await fetch(`${API_URL}/ai/chat`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            prompt: promptText,
+            prompt: cleanPrompt,
             apiKey: apiKey,
-            state: state
+            contextSummary: contextSummary,
+            history: cavabotHistory.slice(-8)
           })
         });
-
-        const data = await res.json();
-        if (typingDiv) typingDiv.remove();
-
+        const data = await res.json().catch(() => ({}));
         if (res.ok && data.success) {
-          appendCavaBotMessage(data.reply, 'bot');
-        } else if (data.code === 'NO_API_KEY') {
-          appendCavaBotMessage(`
-            🔑 <strong>Configurar Inteligencia Artificial Real:</strong>
-            <br>
-            Para activar las respuestas con IA avanzada (Google Gemini), configurá tu clave de API gratuita en el ícono ⚙️ de la barra superior del chat o hacé clic abajo.
-            <br><br>
-            <button class="btn btn-sm btn-primary" onclick="window.openCavaBotSettings()"><i data-lucide="key"></i> Configurar Clave de IA Gratuita</button>
-          `, 'bot');
+          result = data;
         } else {
-          const fallbackHtml = processCavaBotQuery(promptText);
-          appendCavaBotMessage(`
-            ${fallbackHtml}
-            <br><small class="text-muted" style="font-size:0.75rem; display:block; margin-top:0.5rem;">⚠️ Nota de IA: ${data.error || data.message || 'Respuesta generada por motor local'}</small>
-          `, 'bot');
+          // Si el backend en Render todavía tiene la versión vieja (ej. gemini-1.5-flash 404), llamamos directo a Gemini 2.5
+          const directRes = await callGeminiDirectFromBrowser(cleanPrompt, apiKey, contextSummary, cavabotHistory.slice(-8));
+          result = directRes.success ? directRes : { success: false, error: directRes.error || data.error || data.message };
         }
       } catch (e) {
-        if (typingDiv) typingDiv.remove();
-        const fallbackHtml = processCavaBotQuery(promptText);
-        appendCavaBotMessage(fallbackHtml, 'bot');
+        const directRes = await callGeminiDirectFromBrowser(cleanPrompt, apiKey, contextSummary, cavabotHistory.slice(-8));
+        result = directRes.success ? directRes : { success: false, error: directRes.error || e.message };
+      }
+
+      if (typingDiv) typingDiv.remove();
+
+      if (result && result.success) {
+        cavabotHistory.push({ role: 'user', text: cleanPrompt });
+        cavabotHistory.push({ role: 'model', text: result.rawText || result.reply });
+        if (cavabotHistory.length > 16) cavabotHistory = cavabotHistory.slice(-16);
+
+        const modelTag = result.model ? `<div style="margin-top:0.5rem; font-size:0.68rem; color:var(--text-subtle);">✨ Respondido por ${result.model}</div>` : '';
+        appendCavaBotMessage(`${result.reply}${modelTag}`, 'bot');
+      } else {
+        appendCavaBotMessage(`
+          ❌ <strong>No se pudo obtener respuesta de Gemini IA</strong>
+          <div style="margin-top:0.4rem; font-size:0.8rem; color:var(--rose);">${(result && result.error) ? result.error : 'Error desconocido al conectar con Google Gemini.'}</div>
+          <div style="margin-top:0.65rem;">
+            <button class="btn btn-sm btn-primary" onclick="window.openCavaBotSettings()"><i data-lucide="key"></i> Revisar Clave de Gemini</button>
+          </div>
+        `, 'bot');
       }
     } else {
       setTimeout(() => {
-        const responseHtml = processCavaBotQuery(promptText);
+        const responseHtml = processCavaBotQuery(cleanPrompt);
         appendCavaBotMessage(`
           ${responseHtml}
           <div style="margin-top:0.75rem; padding-top:0.5rem; border-top:1px dashed var(--border-color); font-size:0.78rem; color:var(--text-muted);">
-            💡 <em>¿Querés análisis más avanzados y razonamiento conversacional como ChatGPT/Gemini?</em>
+            ⚠️ <em>Respuesta básica local (sin IA). Para razonamiento real sobre tu negocio:</em>
             <br>
             <a href="javascript:void(0)" onclick="window.openCavaBotSettings()" style="color:var(--gold-accent); font-weight:bold; text-decoration:underline;">
-              🔑 Hacé clic aquí para activar la IA Real con tu clave gratuita de Google Gemini.
+              🔑 Configurá tu clave gratuita de Google Gemini 2.5
             </a>
           </div>
         `, 'bot');
-      }, 250);
+      }, 200);
     }
   };
 
@@ -5476,6 +5865,8 @@
   }
 
   // Initialize
+  initMobileFilterToggles();
+  applyCavaBotVisibility();
   loadState();
 
 })();

@@ -2,7 +2,10 @@
 <html lang="es">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#48293d">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>BORRA - CavaControl | Vinos de Selección</title>
   <!-- Favicon Icon B de BORRA (#48293d) -->
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='22' fill='%2348293d'/><path d='M30 22h24c12 0 19 6 19 14 0 6-4 11-10 13 8 2 13 8 13 16 0 9-8 16-21 16H30V22zm14 11v11h10c4 0 7-2 7-5.5s-3-5.5-7-5.5H44zm0 21v13h12c5 0 8-2.5 8-6.5s-3-6.5-8-6.5H44z' fill='%23d4af37'/></svg>">
@@ -12,7 +15,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Playfair+Display:ital,wght@0,600;0,700;1,400&display=swap" rel="stylesheet">
   <!-- Lucide Icons -->
   <script src="https://unpkg.com/lucide@latest"></script>
-  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="styles.css?v=7.2_mobile_cavabot">
 </head>
 <body>
 
@@ -45,9 +48,15 @@
   </div>
 
   <div class="app-container">
+    <!-- Mobile Sidebar Backdrop -->
+    <div id="sidebar-backdrop" class="sidebar-backdrop"></div>
+
     <!-- Sidebar Navigation -->
     <aside class="sidebar">
-      <div class="brand" style="display:flex; flex-direction:column; align-items:center; text-align:center; padding-bottom:1.25rem; border-bottom:1px solid var(--border-color); margin-bottom:1.25rem;">
+      <div class="brand" style="display:flex; flex-direction:column; align-items:center; text-align:center; padding-bottom:1.25rem; border-bottom:1px solid var(--border-color); margin-bottom:1.25rem; position:relative;">
+        <button id="btn-close-sidebar-mobile" class="mobile-only-close-btn" type="button" title="Cerrar Menú">
+          <i data-lucide="x"></i>
+        </button>
         <img src="logo_borra_white.png" alt="BORRA Vinos de Selección" style="max-width: 170px; height: auto; margin-bottom: 0.4rem;">
         <span class="brand-subtitle" style="font-size:0.7rem; color:var(--gold-accent); letter-spacing:1px; text-transform:uppercase;">CavaControl &bull; Gestión</span>
       </div>
@@ -90,6 +99,13 @@
           <span>Auditoría (Logs)</span>
         </button>
       </nav>
+
+      <div class="sidebar-footer">
+        <button id="btn-restore-cavabot" class="btn btn-outline btn-sm full-width" style="display:none; margin-bottom:0.5rem;" onclick="window.setCavaBotHidden(false)">
+          <i data-lucide="bot"></i> Activar CavaBot IA
+        </button>
+        <div class="mobile-sidebar-user" id="mobile-sidebar-user"></div>
+      </div>
     </aside>
 
     <!-- Main Content Area -->
@@ -893,36 +909,61 @@
     </div>
   </div>
 
+  <!-- MOBILE BOTTOM NAVIGATION BAR (Solo visible en celulares <= 768px) -->
+  <nav class="mobile-bottom-nav" id="mobile-bottom-nav" aria-label="Navegación móvil">
+    <button class="mobile-nav-btn active" data-tab="dashboard" type="button">
+      <i data-lucide="layout-dashboard"></i>
+      <span>Inicio</span>
+    </button>
+    <button class="mobile-nav-btn" data-tab="salidas" type="button">
+      <i data-lucide="shopping-bag"></i>
+      <span>Ventas</span>
+    </button>
+    <button class="mobile-nav-btn" data-tab="stock" type="button">
+      <i data-lucide="boxes"></i>
+      <span>Stock</span>
+    </button>
+    <button class="mobile-nav-btn" data-tab="clientes" type="button">
+      <i data-lucide="users"></i>
+      <span>Clientes</span>
+    </button>
+    <button class="mobile-nav-btn" id="btn-mobile-more" type="button">
+      <i data-lucide="menu"></i>
+      <span>Más</span>
+    </button>
+  </nav>
+
   <!-- CAVABOT INTELLIGENT ASSISTANT WIDGET -->
-  <button id="cavabot-trigger" class="cavabot-trigger" onclick="window.toggleCavaBot()" title="Abrir CavaBot - Asistente Inteligente">
-    <i data-lucide="bot"></i>
-    <span>CavaBot</span>
+  <button id="cavabot-trigger" class="cavabot-trigger" onclick="window.toggleCavaBot()" title="Abrir CavaBot - Asistente IA Gemini 2.5">
+    <i data-lucide="sparkles"></i>
+    <span>CavaBot IA</span>
   </button>
 
   <div id="cavabot-panel" class="cavabot-panel">
     <div class="cavabot-header">
       <div class="cavabot-title">
         <i data-lucide="sparkles"></i>
-        <span>CavaBot - Asistente CavaControl</span>
+        <span>CavaBot IA &bull; Gemini 2.5</span>
       </div>
       <div class="cavabot-actions">
-        <button class="cavabot-btn-icon" onclick="window.openCavaBotSettings()" title="Configurar Clave IA (Gemini)"><i data-lucide="settings"></i></button>
+        <button class="cavabot-btn-icon" onclick="window.openCavaBotSettings()" title="Configurar Clave IA (Gemini) / Ocultar"><i data-lucide="settings"></i></button>
         <button class="cavabot-btn-icon" onclick="window.clearCavaBotChat()" title="Limpiar conversación"><i data-lucide="trash-2"></i></button>
+        <button class="cavabot-btn-icon" onclick="window.setCavaBotHidden(true)" title="Ocultar CavaBot"><i data-lucide="eye-off"></i></button>
         <button class="cavabot-btn-icon" onclick="window.toggleCavaBot()" title="Cerrar"><i data-lucide="x"></i></button>
       </div>
     </div>
     <div class="cavabot-suggestions">
-      <button class="cavabot-chip" onclick="window.askCavaBot('¿Cuánto vendí en la segunda quincena de septiembre?')">📅 Ventas 2da Quincena Sept.</button>
-      <button class="cavabot-chip" onclick="window.askCavaBot('¿Cuáles son los 5 vinos que más stock tienen?')">🍷 Top 5 Vinos con Más Stock</button>
-      <button class="cavabot-chip" onclick="window.askCavaBot('¿Qué vinos tienen stock bajo o hay que reponer?')">⚠️ Alerta Stock Bajo</button>
-      <button class="cavabot-chip" onclick="window.askCavaBot('¿Cuántos clientes tienen Membresía Élite o Selección?')">👑 Clientes por Membresía</button>
-      <button class="cavabot-chip" onclick="window.askCavaBot('¿Cuál es la valoración total de mi cava?')">💰 Valor Total Cava</button>
+      <button class="cavabot-chip" onclick="window.askCavaBot('Haceme un resumen analítico de este mes: facturación, ganancia PEPS, margen y cómo venimos respecto al mes pasado')">📊 Resumen del mes</button>
+      <button class="cavabot-chip" onclick="window.askCavaBot('¿Qué vinos debería reponer urgente mirando el stock actual y los que más se venden?')">⚠️ Qué reponer urgente</button>
+      <button class="cavabot-chip" onclick="window.askCavaBot('¿Qué ventas tengo pendientes de cobro o entrega y cuánto suman?')">💰 Pendientes cobro/entrega</button>
+      <button class="cavabot-chip" onclick="window.askCavaBot('¿Quiénes son mis mejores clientes, qué cumpleaños hay este mes y a quién me conviene contactar?')">👑 Clientes y cumpleaños</button>
+      <button class="cavabot-chip" onclick="window.askCavaBot('¿Qué vinos o cepas me dejan mejor margen y cuáles tienen stock parado?')">📈 Rentabilidad y rotación</button>
     </div>
     <div id="cavabot-messages" class="cavabot-messages">
       <!-- Chat Messages populated by app.js -->
     </div>
     <form id="cavabot-form" class="cavabot-footer" onsubmit="window.handleCavaBotSubmit(event)">
-      <input type="text" id="cavabot-input" class="cavabot-input" placeholder="Preguntame sobre ventas, stock, clientes..." autocomplete="off">
+      <input type="text" id="cavabot-input" class="cavabot-input" placeholder="Preguntale a Gemini sobre tu negocio..." autocomplete="off">
       <button type="submit" class="cavabot-send-btn" title="Enviar consulta"><i data-lucide="send"></i></button>
     </form>
   </div>
@@ -930,6 +971,6 @@
   <!-- TOAST NOTIFICATION -->
   <div id="toast-container" class="toast-container"></div>
 
-  <script src="app.js?v=7.1_cepa_stock"></script>
+  <script src="app.js?v=7.2_mobile_cavabot"></script>
 </body>
 </html>

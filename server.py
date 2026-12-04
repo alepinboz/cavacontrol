@@ -693,6 +693,191 @@ def sync_full_state():
             "message": f"Fallo de Transacción en la Base de Datos: {str(e)}"
         }
 
+def markdown_to_clean_html(text):
+    import re
+    if not text:
+        return ''
+    s = text.strip()
+    # Strip markdown code fences if model wrapped HTML in ```html ... ```
+    s = re.sub(r'^```(?:html)?\s*', '', s, flags=re.IGNORECASE)
+    s = re.sub(r'\s*```$', '', s)
+    # If response already contains block HTML tags, just clean markdown bold/newlines lightly
+    if '<table' in s or '<ul' in s or '<div' in s:
+        s = re.sub(r'\*\*(.+?)\*\*', r'<strong>\1</strong>', s)
+        return s
+    # Convert markdown headings, bold, italic, lists, newlines
+    lines = s.split('\n')
+    out = []
+    in_ul = False
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith('- ') or stripped.startswith('* '):
+            if not in_ul:
+                out.append('<ul style="padding-left:1.2rem; margin:0.4rem 0;">')
+                in_ul = True
+            item = stripped[2:]
+            item = re.sub(r'\*\*(.+?)\*\*', r'<strong>\1</strong>', item)
+            item = re.sub(r'\*(.+?)\*', r'<em>\1</em>', item)
+            out.append(f'<li>{item}</li>')
+        else:
+            if in_ul:
+                out.append('</ul>')
+                in_ul = False
+            if stripped.startswith('### '):
+                h = re.sub(r'\*\*(.+?)\*\*', r'<strong>\1</strong>', stripped[4:])
+                out.append(f'<div style="font-weight:700; color:var(--gold-accent); margin-top:0.5rem;">{h}</div>')
+            elif stripped.startswith('## '):
+                h = re.sub(r'\*\*(.+?)\*\*', r'<strong>\1</strong>', stripped[3:])
+                out.append(f'<div style="font-weight:700; color:var(--gold-accent); font-size:0.95rem; margin-top:0.5rem;">{h}</div>')
+            elif stripped == '':
+                out.append('<br>')
+            else:
+                p = re.sub(r'\*\*(.+?)\*\*', r'<strong>\1</strong>', stripped)
+                p = re.sub(r'\*(.+?)\*', r'<em>\1</em>', p)
+                out.append(f'{p}<br>')
+    if in_ul:
+        out.append('</ul>')
+    return ''.join(out)
+
+@app.route('/api/ai/chat', method=['POST', 'OPTIONS'])
+@enable_cors
+def ai_chat():
+    try:
+        data = request.json or json.loads(request.body.read().decode('utf-8'))
+        prompt = (data.get('prompt') or '').strip()
+        api_key = (data.get('apiKey') or os.environ.get('GEMINI_API_KEY') or '').strip()
+        state_data = data.get('state') or {}
+        context_summary = (data.get('contextSummary') or '').strip()
+        history = data.get('history') or []
+
+        if not prompt:
+            response.status = 400
+            return {"success": False, "message": "Debe proporcionar una pregunta o prompt."}
+
+        if not api_key:
+            response.status = 400
+            return {
+                "success": False,
+                "code": "NO_API_KEY",
+                "message": "Se requiere una clave de API de Google Gemini (Gratuita en AI Studio) para consultar a la Inteligencia Artificial Real."
+            }
+
+        today_str = datetime.datetime.now().strftime("%Y-%m-%d")
+
+        if not context_summary and state_data:
+            art_map = {str(a.get('id')): a for a in state_data.get('articulos', [])}
+            cli_map = {str(c.get('id')): c for c in state_data.get('clientes', [])}
+            prov_map = {str(p.get('id')): p for p in state_data.get('proveedores', [])}
+
+            art_lines = [
+                f"- {a.get('bodega')} {a.get('etiqueta')} ({a.get('cepa')}, UxB:{a.get('uxb')}, NoReponer:{bool(a.get('noReponer'))})"
+                for a in state_data.get('articulos', [])
+            ]
+            cli_lines = [
+                f"- {c.get('nombre')} {c.get('apellido')} | Memb:{c.get('membresiaId') or 'Sin'} | Loc:{c.get('localidad')}, {c.get('provincia')} | Nac:{c.get('fechaNacimiento') or '-'}"
+                for c in state_data.get('clientes', [])
+            ]
+            sal_lines = []
+            for s in state_data.get('salidas', [])[-150:]:
+                c = cli_map.get(str(s.get('clienteId')), {})
+                a = art_map.get(str(s.get('articuloId')), {})
+                c_name = f"{c.get('nombre', '')} {c.get('apellido', '')}".strip() or str(s.get('clienteId'))
+                a_name = f"{a.get('bodega', '')} {a.get('etiqueta', '')}".strip() or str(s.get('articuloId'))
+                sal_lines.append(
+                    f"- {s.get('fecha')} | {c_name} | {s.get('tipoVenta')} | {a_name} | {s.get('cantidadBotellas')} bot | PU:${s.get('precioUnitario')} | GanPEPS:${s.get('gananciaNominal')} | Pagado:{s.get('pagado')} | Entregado:{s.get('entregado')}"
+                )
+            ent_lines = []
+            for e in state_data.get('entradas', [])[-80:]:
+                a = art_map.get(str(e.get('articuloId')), {})
+                p = prov_map.get(str(e.get('proveedorId')), {})
+                a_name = f"{a.get('bodega', '')} {a.get('etiqueta', '')}".strip() or str(e.get('articuloId'))
+                ent_lines.append(
+                    f"- Compra #{e.get('numeroCompra')} ({e.get('fecha')}) | {a_name} | Prov:{p.get('nombre', '-')} | +{e.get('unidadesSumadas')} bot | Precio:{e.get('precioCaja')} ({e.get('unidadEntrada','CAJA')}) | Adic:{e.get('costoAdicionalCaja',0)}"
+                )
+            context_summary = (
+                f"ARTÍCULOS ({len(art_lines)}):\n" + "\n".join(art_lines) + "\n\n" +
+                f"CLIENTES ({len(cli_lines)}):\n" + "\n".join(cli_lines) + "\n\n" +
+                f"ÚLTIMAS COMPRAS/ENTRADAS ({len(ent_lines)}):\n" + "\n".join(ent_lines) + "\n\n" +
+                f"ÚLTIMAS VENTAS/SALIDAS ({len(sal_lines)}):\n" + "\n".join(sal_lines)
+            )
+
+        system_instruction = (
+            f"Eres CavaBot, el analista de negocios e Inteligencia Artificial de BORRA - Vinos de Selección (CavaControl). Fecha actual: {today_str}.\n"
+            "Debes razonar, cruzar datos, detectar oportunidades comerciales, analizar márgenes, stock, reposición, clientes, estacionalidad y responder con precisión absoluta usando exclusivamente los datos reales provistos.\n\n"
+            "REGLAS:\n"
+            "1. Responde en español argentino, claro, directo, analítico y accionable.\n"
+            "2. No inventes datos ni cifras. Si un dato no figura en el contexto, aclaralo.\n"
+            "3. Cuando hagas cálculos (sumas, márgenes, promedios, comparativas entre meses/quincenas/clientes/cepas), verifica los números con exactitud.\n"
+            "4. Formatea los importes en Pesos Argentinos ($) con separador de miles (ej: $125.400).\n"
+            "5. Usa formato limpio con negritas (**texto**), viñetas cortas o tablas HTML compactas (<table class='cavabot-table'>) cuando convenga.\n"
+            "6. Sé conciso pero profundo: primero el dato/respuesta concreta, luego un insight útil si aporta valor.\n\n"
+            f"=== DATOS EN VIVO DEL NEGOCIO ===\n{context_summary}"
+        )
+
+        import urllib.request
+        import urllib.error
+
+        contents = []
+        if isinstance(history, list):
+            for h in history[-8:]:
+                role = 'model' if h.get('role') == 'model' else 'user'
+                txt = str(h.get('text') or '').strip()
+                if txt:
+                    contents.append({"role": role, "parts": [{"text": txt}]})
+        contents.append({"role": "user", "parts": [{"text": prompt}]})
+
+        payload = {
+            "system_instruction": {"parts": [{"text": system_instruction}]},
+            "contents": contents,
+            "generationConfig": {
+                "temperature": 0.25,
+                "maxOutputTokens": 2048
+            }
+        }
+
+        models_to_try = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-flash-lite"]
+        last_error = "No se pudo conectar con Gemini."
+
+        for model_name in models_to_try:
+            gemini_url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
+            req = urllib.request.Request(
+                gemini_url,
+                data=json.dumps(payload).encode('utf-8'),
+                headers={'Content-Type': 'application/json'},
+                method='POST'
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=45) as resp:
+                    res_body = json.loads(resp.read().decode('utf-8'))
+                    candidates = res_body.get('candidates', [])
+                    if candidates:
+                        parts = candidates[0].get('content', {}).get('parts', [])
+                        text_parts = [p.get('text', '') for p in parts if isinstance(p, dict) and p.get('text') and not p.get('thought')]
+                        reply = "\n".join(text_parts).strip()
+                        if reply:
+                            return {
+                                "success": True,
+                                "model": model_name,
+                                "rawText": reply,
+                                "reply": markdown_to_clean_html(reply)
+                            }
+                    last_error = f"Respuesta vacía del modelo {model_name}."
+            except urllib.error.HTTPError as he:
+                err_text = he.read().decode('utf-8', errors='ignore')
+                last_error = f"HTTP {he.code} ({model_name}): {err_text[:280]}"
+                if he.code in (400, 401, 403):
+                    break
+            except Exception as ex:
+                last_error = f"Error con {model_name}: {str(ex)}"
+
+        return {"success": False, "error": last_error}
+
+    except Exception as e:
+        err_trace = traceback.format_exc().encode('ascii', 'backslashreplace').decode('ascii')
+        print("ERROR AI CHAT:", err_trace)
+        response.status = 500
+        return {"success": False, "error": f"Error procesando consulta de IA: {str(e)}"}
+
 @app.route('/<filename:path>', method=['GET', 'OPTIONS'])
 @enable_cors
 def serve_static(filename):
