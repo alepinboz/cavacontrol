@@ -761,7 +761,7 @@ a {
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 1000;
+  z-index: 1500;
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.2s ease;
@@ -1683,6 +1683,9 @@ a {
 
   /* Modals estilo Bottom-Sheet cómodos para dedo */
   .modal-overlay {
+    z-index: 1500;
+    height: 100vh;
+    height: 100dvh;
     align-items: flex-end;
     padding: 0;
   }
@@ -1698,6 +1701,7 @@ a {
 
   .modal-header {
     padding: 1rem 1.15rem;
+    flex-shrink: 0;
   }
 
   .modal-header h3 {
@@ -1705,8 +1709,9 @@ a {
   }
 
   .modal-body {
-    padding: 1rem 1.1rem calc(1.25rem + env(safe-area-inset-bottom, 0px));
+    padding: 1rem 1.1rem 0 1.1rem;
     -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
   }
 
   .form-row {
@@ -1734,15 +1739,24 @@ a {
   }
 
   .modal-actions {
+    position: sticky;
+    bottom: 0;
+    background: var(--bg-card);
+    border-top: 1px solid var(--border-color);
+    margin: 1rem -1.1rem 0 -1.1rem;
+    padding: 0.85rem 1.1rem calc(1rem + env(safe-area-inset-bottom, 0px)) 1.1rem;
     flex-direction: row;
     gap: 0.6rem;
-    margin-top: 1.25rem;
+    z-index: 10;
   }
 
   .modal-actions .btn {
     flex: 1;
-    min-height: 44px;
-    font-size: 0.92rem;
+    min-height: 46px;
+    font-size: 0.9rem;
+    white-space: normal;
+    line-height: 1.2;
+    text-align: center;
   }
 
   /* CavaBot en Móvil: botón sobre la barra inferior y chat pantalla completa */
