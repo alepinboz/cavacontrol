@@ -30,6 +30,8 @@
   let idCounter = 0;
   let syncTimeout = null;
   let isSyncing = false;
+  let pendingSyncAfterCurrent = false;
+  let isInitialStateLoaded = false;
 
   // Tipos de Membresía por defecto
   const DEFAULT_TIPOS_MEMBRESIA = ['Selección', 'Élite'];
@@ -54,6 +56,45 @@
     const customTipos = (state.membresias || []).map(m => m.tipo).filter(Boolean);
     const combined = Array.from(new Set([...DEFAULT_TIPOS_MEMBRESIA, ...customTipos]));
     return combined;
+  }
+
+  function normalizeMembresiaTipoKey(tipo) {
+    return String(tipo || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .trim();
+  }
+
+  function extractMembIdTimestamp(idStr) {
+    const match = String(idStr || '').match(/-(\d{12,15})(?:-|$)/);
+    return match ? Number(match[1]) : 0;
+  }
+
+  function getLastPrecioByMembresiaTipo(tipo) {
+    const targetKey = normalizeMembresiaTipoKey(tipo);
+    if (!targetKey || targetKey === '__new__') return 25000;
+
+    const matching = (state.membresias || [])
+      .map((m, idx) => ({ m, idx }))
+      .filter(({ m }) => normalizeMembresiaTipoKey(m.tipo || 'Selección') === targetKey);
+
+    if (matching.length === 0) return 25000;
+
+    const withPrice = matching.filter(({ m }) => Number(m.precio) > 0);
+    const pool = withPrice.length > 0 ? withPrice : matching;
+
+    pool.sort((a, b) => {
+      const tsA = extractMembIdTimestamp(a.m.id);
+      const tsB = extractMembIdTimestamp(b.m.id);
+      if (tsA !== tsB) return tsB - tsA;
+      const fdA = String(a.m.fechaDesde || '');
+      const fdB = String(b.m.fechaDesde || '');
+      if (fdA !== fdB) return fdB.localeCompare(fdA);
+      return b.idx - a.idx;
+    });
+
+    return Number(pool[0].m.precio) || 0;
   }
 
   function getClienteMembresiaTipo(cli) {
@@ -135,17 +176,41 @@
   }
 
   // --- AUTHENTICATION & LOGIN ---
+  const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 días
 
   function checkSession() {
     try {
-      const storedUser = sessionStorage.getItem(SESSION_USER_KEY) || localStorage.getItem(SESSION_USER_KEY);
+      const fromLocal = localStorage.getItem(SESSION_USER_KEY);
+      const fromSession = sessionStorage.getItem(SESSION_USER_KEY);
+      const storedUser = fromLocal || fromSession;
       if (storedUser) {
-        currentUser = JSON.parse(storedUser);
-        hideLoginOverlay();
-        updateUserBadge();
-      } else {
-        showLoginOverlay();
+        const parsed = JSON.parse(storedUser);
+        if (parsed && parsed.email) {
+          if (parsed._expiresAt && Date.now() > Number(parsed._expiresAt)) {
+            localStorage.removeItem(SESSION_USER_KEY);
+            sessionStorage.removeItem(SESSION_USER_KEY);
+            currentUser = null;
+            showLoginOverlay();
+            return;
+          }
+          currentUser = {
+            id: parsed.id,
+            nombre: parsed.nombre,
+            email: parsed.email,
+            rol: parsed.rol || 'Admin'
+          };
+          // Renovar ventana de 30 días si estaba persistido en localStorage
+          if (fromLocal) {
+            const refreshed = { ...currentUser, _expiresAt: Date.now() + SESSION_TTL_MS };
+            localStorage.setItem(SESSION_USER_KEY, JSON.stringify(refreshed));
+          }
+          sessionStorage.setItem(SESSION_USER_KEY, JSON.stringify(currentUser));
+          hideLoginOverlay();
+          updateUserBadge();
+          return;
+        }
       }
+      showLoginOverlay();
     } catch (e) {
       showLoginOverlay();
     }
@@ -200,8 +265,23 @@
 
   function loginUser(userObj) {
     try {
-      currentUser = userObj;
+      currentUser = {
+        id: userObj.id,
+        nombre: userObj.nombre,
+        email: userObj.email,
+        rol: userObj.rol || 'Admin'
+      };
+      const rememberEl = document.getElementById('login-remember');
+      const shouldRemember = rememberEl ? rememberEl.checked : true;
       sessionStorage.setItem(SESSION_USER_KEY, JSON.stringify(currentUser));
+      if (shouldRemember) {
+        localStorage.setItem(SESSION_USER_KEY, JSON.stringify({
+          ...currentUser,
+          _expiresAt: Date.now() + SESSION_TTL_MS
+        }));
+      } else {
+        localStorage.removeItem(SESSION_USER_KEY);
+      }
       hideLoginOverlay();
       updateUserBadge();
       logAuditoria('Auth', 'Inicio de Sesión', `El usuario ${currentUser.email} ha iniciado sesión en el sistema.`);
@@ -449,9 +529,37 @@
     return modified;
   }
 
+  function setInitialSyncBanner(visible, message = 'Sincronizando datos con la base de datos...') {
+    let banner = document.getElementById('initial-cloud-sync-overlay');
+    if (visible) {
+      if (!banner) {
+        banner = document.createElement('div');
+        banner.id = 'initial-cloud-sync-overlay';
+        banner.style.cssText = 'position:fixed; inset:0; z-index:1400; background:rgba(12,14,20,0.82); backdrop-filter:blur(4px); display:flex; align-items:center; justify-content:center; padding:1.5rem;';
+        banner.innerHTML = `
+          <div style="background:var(--bg-card); border:1px solid var(--gold-accent); border-radius:14px; padding:1.25rem 1.5rem; text-align:center; max-width:340px; width:100%; box-shadow:0 12px 40px rgba(0,0,0,0.7);">
+            <div style="color:var(--gold-accent); font-weight:700; font-size:1rem; margin-bottom:0.4rem;">🍷 BORRA CavaControl</div>
+            <div id="initial-cloud-sync-msg" style="color:var(--text-main); font-size:0.88rem;">${message}</div>
+            <div style="color:var(--text-muted); font-size:0.76rem; margin-top:0.45rem;">Esperá un segundo para asegurar datos actualizados.</div>
+          </div>
+        `;
+        document.body.appendChild(banner);
+      } else {
+        const msgEl = document.getElementById('initial-cloud-sync-msg');
+        if (msgEl) msgEl.textContent = message;
+        banner.style.display = 'flex';
+      }
+    } else if (banner) {
+      banner.style.display = 'none';
+    }
+  }
+
   async function loadState(force = false) {
     if (!force && (isSyncing || syncTimeout)) {
       return;
+    }
+    if (!isInitialStateLoaded && currentUser) {
+      setInitialSyncBanner(true);
     }
     try {
       const res = await fetch(`${API_URL}/db?t=${Date.now()}`);
@@ -467,9 +575,11 @@
           normalizeMembresias(state.membresias);
           const hadBackfill = backfillFifoSalidasHistorical();
           isSqlServerConnected = true;
+          isInitialStateLoaded = true;
           lastDbErrorMessage = '';
           updateSqlBadge(true);
           localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+          setInitialSyncBanner(false);
           if (hadBackfill) {
             saveState();
           }
@@ -505,6 +615,8 @@
     } catch (e) {
       console.error('Error cargando state local:', e);
     }
+    isInitialStateLoaded = true;
+    setInitialSyncBanner(false);
     renderAllViews();
     checkSession();
   }
@@ -520,6 +632,10 @@
   }
 
   function saveState(immediate = false) {
+    if (!isInitialStateLoaded) {
+      console.warn('Guardado omitido hasta finalizar carga inicial de BD.');
+      return;
+    }
     try {
       if (state && hasAnyStateData()) {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
@@ -547,10 +663,15 @@
   }
 
   async function triggerBackgroundSqlServerSync() {
-    if (!state || !hasAnyStateData()) {
+    if (!state || !hasAnyStateData() || !isInitialStateLoaded) {
+      return;
+    }
+    if (isSyncing) {
+      pendingSyncAfterCurrent = true;
       return;
     }
     isSyncing = true;
+    pendingSyncAfterCurrent = false;
     try {
       const res = await fetch(`${API_URL}/db/sync`, {
         method: 'POST',
@@ -575,8 +696,19 @@
       showToast(`❌ ERROR DE CONEXIÓN: No se pudo guardar en la Base de Datos. ${lastDbErrorMessage}`, 'error');
     } finally {
       isSyncing = false;
+      if (pendingSyncAfterCurrent) {
+        pendingSyncAfterCurrent = false;
+        triggerBackgroundSqlServerSync();
+      }
     }
   }
+
+  window.addEventListener('beforeunload', (e) => {
+    if (isSyncing || syncTimeout) {
+      e.preventDefault();
+      e.returnValue = 'Hay cambios guardándose en la base de datos.';
+    }
+  });
 
   function updateSqlBadge(connected, errMsg = '') {
     const badge = document.getElementById('sql-status-badge');
@@ -2729,6 +2861,7 @@
 
     const availableTipos = getAvailableTiposMembresia();
     const currentTipo = isEdit ? (memb.tipo || 'Selección') : 'Selección';
+    const initialDefaultPrecio = isEdit ? (memb.precio || 0) : getLastPrecioByMembresiaTipo(currentTipo);
 
     const tipoOptionsHtml = availableTipos.map(t => `
       <option value="${t}" ${t === currentTipo ? 'selected' : ''}>${t}</option>
@@ -2798,7 +2931,7 @@
 
         <div class="form-group">
           <label>Precio Fijo de la Membresía ($) *</label>
-          <input type="number" id="memb-precio" class="form-control" min="0" step="any" value="${isEdit ? (memb.precio || 0) : 25000}" required placeholder="Ej: 25000" style="font-weight:bold; font-size:1.1rem; color:var(--gold-accent);">
+          <input type="number" id="memb-precio" class="form-control" min="0" step="any" value="${initialDefaultPrecio}" required placeholder="Ej: 25000" style="font-weight:bold; font-size:1.1rem; color:var(--gold-accent);">
         </div>
 
         <div class="modal-actions">
@@ -2813,6 +2946,14 @@
     const tipoSelect = document.getElementById('memb-tipo');
     const groupNuevoTipo = document.getElementById('group-nuevo-tipo');
     const inputNuevoTipo = document.getElementById('memb-nuevo-tipo-input');
+    const precioInput = document.getElementById('memb-precio');
+    let precioManuallyEdited = isEdit;
+
+    if (precioInput) {
+      precioInput.addEventListener('input', () => {
+        precioManuallyEdited = precioInput.value.trim() !== '';
+      });
+    }
 
     tipoSelect.addEventListener('change', () => {
       if (tipoSelect.value === '__NEW__') {
@@ -2820,6 +2961,9 @@
         inputNuevoTipo.focus();
       } else {
         groupNuevoTipo.style.display = 'none';
+        if (!isEdit && !precioManuallyEdited && precioInput) {
+          precioInput.value = getLastPrecioByMembresiaTipo(tipoSelect.value);
+        }
       }
     });
 
@@ -5211,7 +5355,7 @@
     const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const hasKey = !!(localStorage.getItem('cavabot_gemini_api_key') || '').trim();
     const statusBadge = hasKey
-      ? `<span class="badge badge-success" style="margin-bottom:0.5rem;">✨ IA Real Activa (Gemini 2.5 Flash)</span>`
+      ? `<span class="badge badge-success" style="margin-bottom:0.5rem;">✨ IA Real Activa (Gemini 3.5 Flash)</span>`
       : `<span class="badge badge-warning" style="margin-bottom:0.5rem;">⚠️ Sin clave Gemini — Modo Básico Local</span>`;
 
     const welcomeHtml = `
@@ -5236,10 +5380,10 @@
     const html = `
       <form id="form-cavabot-settings">
         <div class="form-group">
-          <label><i data-lucide="key"></i> Clave de API de Google Gemini (Gemini 2.5 Flash)</label>
+          <label><i data-lucide="key"></i> Clave de API de Google Gemini (Gemini 3.5 Flash)</label>
           <input type="password" id="cavabot-key-input" class="form-control" value="${currentKey}" placeholder="Ej: AIzaSy...">
           <small class="text-muted" style="display:block; margin-top:0.4rem;">
-            💡 Obtené o verificá tu clave gratuita en <a href="https://aistudio.google.com/app/apikey" target="_blank" style="color:var(--gold-accent); text-decoration:underline;">Google AI Studio</a>. Se usa el motor <strong>Gemini 2.5 Flash</strong> con memoria de conversación y todos los datos en vivo.
+            💡 Obtené o verificá tu clave gratuita en <a href="https://aistudio.google.com/app/apikey" target="_blank" style="color:var(--gold-accent); text-decoration:underline;">Google AI Studio</a>. Se usa el motor <strong>Gemini 3.5 Flash</strong> (con detección automática de modelos disponibles) y todos los datos en vivo.
           </small>
         </div>
         <div class="form-group" style="padding:0.75rem; background:rgba(255,255,255,0.03); border:1px solid var(--border-color); border-radius:var(--radius-md);">
@@ -5268,7 +5412,7 @@
         const msgs = document.getElementById('cavabot-messages');
         if (msgs && msgs.children.length <= 1) renderCavaBotWelcome();
       }
-      showToast(val ? 'Configuración guardada. CavaBot IA (Gemini 2.5) listo.' : 'Configuración guardada.', 'success');
+      showToast(val ? 'Configuración guardada. CavaBot IA (Gemini 3.5) listo.' : 'Configuración guardada.', 'success');
     });
   };
 
@@ -5444,6 +5588,42 @@
     return out.join('');
   }
 
+  async function discoverGeminiModelsBrowser(apiKey) {
+    try {
+      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`);
+      if (!res.ok) return [];
+      const body = await res.json().catch(() => ({}));
+      const excluded = ['embedding', 'imagen', 'veo', 'tts', 'audio', 'robotics', 'computer-use', 'aqa', 'bison', 'gecko'];
+      const candidates = (body.models || [])
+        .filter(m => {
+          const methods = m.supportedGenerationMethods || [];
+          const low = String(m.name || '').toLowerCase();
+          return methods.includes('generateContent') && low.includes('gemini') && !excluded.some(ex => low.includes(ex));
+        })
+        .map(m => {
+          const raw = String(m.name || '').trim();
+          return raw.startsWith('models/') ? raw.slice(7) : raw;
+        })
+        .filter(Boolean);
+
+      const scoreModel = (name) => {
+        const low = name.toLowerCase();
+        let score = 0;
+        if (low.includes('flash')) score += 100;
+        if (low.includes('3.5')) score += 50;
+        else if (low.includes('3.') || low.includes('gemini-3')) score += 40;
+        else if (low.includes('2.5')) score += 30;
+        if (low.includes('lite')) score -= 5;
+        if (low.includes('preview') || low.includes('exp')) score -= 2;
+        return score;
+      };
+
+      return candidates.sort((a, b) => scoreModel(b) - scoreModel(a));
+    } catch (e) {
+      return [];
+    }
+  }
+
   async function callGeminiDirectFromBrowser(promptText, apiKey, contextSummary, history) {
     const todayStr = new Date().toISOString().split('T')[0];
     const systemInstruction =
@@ -5471,34 +5651,69 @@
       generationConfig: { temperature: 0.25, maxOutputTokens: 2048 }
     };
 
-    const modelsToTry = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-2.5-flash-lite'];
+    const isInvalidKeyErr = (status, msg) => {
+      if (status === 401 || status === 403) return true;
+      return /api key not valid|api_key_invalid|invalid api key|permission denied/i.test(msg || '');
+    };
+
+    const tryModel = async (modelName) => {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        }
+      );
+      const body = await res.json().catch(() => ({}));
+      if (res.ok && body.candidates && body.candidates[0]) {
+        const parts = body.candidates[0].content && body.candidates[0].content.parts ? body.candidates[0].content.parts : [];
+        const replyText = parts.filter(p => p && p.text && !p.thought).map(p => p.text).join('\n').trim();
+        if (replyText) {
+          return { ok: true, result: { success: true, model: modelName, rawText: replyText, reply: formatCavaBotMarkdownToHtml(replyText) } };
+        }
+      }
+      const errMsg = (body && body.error && body.error.message) ? body.error.message : `HTTP ${res.status}`;
+      return { ok: false, status: res.status, errMsg };
+    };
+
+    const modelsToTry = ['gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-3-flash-preview', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'];
+    const tried = new Set();
     let lastError = 'No se pudo conectar con Google Gemini.';
+    let authFailed = false;
 
     for (const modelName of modelsToTry) {
+      tried.add(modelName);
       try {
-        const res = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(apiKey)}`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload)
-          }
-        );
-        const body = await res.json().catch(() => ({}));
-        if (res.ok && body.candidates && body.candidates[0]) {
-          const parts = body.candidates[0].content && body.candidates[0].content.parts ? body.candidates[0].content.parts : [];
-          const replyText = parts.filter(p => p && p.text && !p.thought).map(p => p.text).join('\n').trim();
-          if (replyText) {
-            return { success: true, model: modelName, rawText: replyText, reply: formatCavaBotMarkdownToHtml(replyText) };
-          }
+        const attempt = await tryModel(modelName);
+        if (attempt.ok) return attempt.result;
+        lastError = `${modelName}: ${attempt.errMsg}`;
+        if (isInvalidKeyErr(attempt.status, attempt.errMsg)) {
+          authFailed = true;
+          break;
         }
-        const errMsg = (body && body.error && body.error.message) ? body.error.message : `HTTP ${res.status}`;
-        lastError = `${modelName}: ${errMsg}`;
-        if (res.status === 400 || res.status === 401 || res.status === 403) break;
       } catch (err) {
         lastError = `${modelName}: ${err.message}`;
       }
     }
+
+    if (!authFailed) {
+      const discovered = await discoverGeminiModelsBrowser(apiKey);
+      for (const modelName of discovered) {
+        if (tried.has(modelName)) continue;
+        tried.add(modelName);
+        try {
+          const attempt = await tryModel(modelName);
+          if (attempt.ok) return attempt.result;
+          lastError = `${modelName}: ${attempt.errMsg}`;
+          if (isInvalidKeyErr(attempt.status, attempt.errMsg)) break;
+        } catch (err) {
+          lastError = `${modelName}: ${err.message}`;
+        }
+        if (tried.size >= 8) break;
+      }
+    }
+
     return { success: false, error: lastError };
   }
 
@@ -5513,7 +5728,7 @@
     const apiKey = (localStorage.getItem('cavabot_gemini_api_key') || '').trim();
 
     if (apiKey) {
-      const typingDiv = appendCavaBotMessage('✨ <em>Gemini 2.5 está analizando tu cava, ventas y clientes...</em>', 'bot');
+      const typingDiv = appendCavaBotMessage('✨ <em>Gemini está analizando tu cava, ventas y clientes...</em>', 'bot');
       const contextSummary = buildCavaBotContext();
       let result = null;
 
@@ -5568,7 +5783,7 @@
             ⚠️ <em>Respuesta básica local (sin IA). Para razonamiento real sobre tu negocio:</em>
             <br>
             <a href="javascript:void(0)" onclick="window.openCavaBotSettings()" style="color:var(--gold-accent); font-weight:bold; text-decoration:underline;">
-              🔑 Configurá tu clave gratuita de Google Gemini 2.5
+              🔑 Configurá tu clave gratuita de Google Gemini
             </a>
           </div>
         `, 'bot');
@@ -5865,6 +6080,7 @@
   }
 
   // Initialize
+  checkSession();
   initMobileFilterToggles();
   applyCavaBotVisibility();
   loadState();

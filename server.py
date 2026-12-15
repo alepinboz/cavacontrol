@@ -835,10 +835,13 @@ def ai_chat():
             }
         }
 
-        models_to_try = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-flash-lite"]
-        last_error = "No se pudo conectar con Gemini."
+        def is_invalid_key_error(status_code, msg_text):
+            low = (msg_text or "").lower()
+            if status_code in (401, 403):
+                return True
+            return ("api key not valid" in low) or ("api_key_invalid" in low) or ("invalid api key" in low)
 
-        for model_name in models_to_try:
+        def call_gemini_model(model_name):
             gemini_url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
             req = urllib.request.Request(
                 gemini_url,
@@ -846,29 +849,105 @@ def ai_chat():
                 headers={'Content-Type': 'application/json'},
                 method='POST'
             )
+            with urllib.request.urlopen(req, timeout=45) as resp:
+                res_body = json.loads(resp.read().decode('utf-8'))
+                candidates = res_body.get('candidates', [])
+                if candidates:
+                    parts = candidates[0].get('content', {}).get('parts', [])
+                    text_parts = [p.get('text', '') for p in parts if isinstance(p, dict) and p.get('text') and not p.get('thought')]
+                    reply = "\n".join(text_parts).strip()
+                    if reply:
+                        return {
+                            "success": True,
+                            "model": model_name,
+                            "rawText": reply,
+                            "reply": markdown_to_clean_html(reply)
+                        }
+            return None
+
+        def discover_gemini_models():
             try:
-                with urllib.request.urlopen(req, timeout=45) as resp:
-                    res_body = json.loads(resp.read().decode('utf-8'))
-                    candidates = res_body.get('candidates', [])
-                    if candidates:
-                        parts = candidates[0].get('content', {}).get('parts', [])
-                        text_parts = [p.get('text', '') for p in parts if isinstance(p, dict) and p.get('text') and not p.get('thought')]
-                        reply = "\n".join(text_parts).strip()
-                        if reply:
-                            return {
-                                "success": True,
-                                "model": model_name,
-                                "rawText": reply,
-                                "reply": markdown_to_clean_html(reply)
-                            }
-                    last_error = f"Respuesta vacía del modelo {model_name}."
+                list_url = f"https://generativelanguage.googleapis.com/v1beta/models?key={api_key}"
+                req = urllib.request.Request(list_url, method='GET')
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    body = json.loads(resp.read().decode('utf-8'))
+                excluded = ("embedding", "imagen", "veo", "tts", "audio", "robotics", "computer-use", "aqa", "bison", "gecko")
+                candidates = []
+                for m in body.get('models', []):
+                    methods = m.get('supportedGenerationMethods', [])
+                    raw_name = (m.get('name') or '').replace('models/', '').strip()
+                    low = raw_name.lower()
+                    if 'generateContent' in methods and 'gemini' in low and not any(ex in low for ex in excluded):
+                        candidates.append(raw_name)
+
+                def score_model(name):
+                    low = name.lower()
+                    score = 0
+                    if 'flash' in low:
+                        score += 100
+                    if '3.5' in low:
+                        score += 50
+                    elif '3.' in low or 'gemini-3' in low:
+                        score += 40
+                    elif '2.5' in low:
+                        score += 30
+                    if 'lite' in low:
+                        score -= 5
+                    if 'preview' in low or 'exp' in low:
+                        score -= 2
+                    return score
+
+                candidates.sort(key=score_model, reverse=True)
+                return candidates
+            except Exception:
+                return []
+
+        models_to_try = [
+            "gemini-3.5-flash",
+            "gemini-3.5-flash-lite",
+            "gemini-3-flash-preview",
+            "gemini-2.5-flash",
+            "gemini-2.5-flash-lite"
+        ]
+        tried = set()
+        last_error = "No se pudo conectar con Gemini."
+        auth_failed = False
+
+        for model_name in models_to_try:
+            tried.add(model_name)
+            try:
+                ok_res = call_gemini_model(model_name)
+                if ok_res:
+                    return ok_res
+                last_error = f"Respuesta vacía del modelo {model_name}."
             except urllib.error.HTTPError as he:
                 err_text = he.read().decode('utf-8', errors='ignore')
                 last_error = f"HTTP {he.code} ({model_name}): {err_text[:280]}"
-                if he.code in (400, 401, 403):
+                if is_invalid_key_error(he.code, err_text):
+                    auth_failed = True
                     break
             except Exception as ex:
                 last_error = f"Error con {model_name}: {str(ex)}"
+
+        if not auth_failed:
+            discovered = discover_gemini_models()
+            for model_name in discovered:
+                if model_name in tried:
+                    continue
+                tried.add(model_name)
+                try:
+                    ok_res = call_gemini_model(model_name)
+                    if ok_res:
+                        return ok_res
+                except urllib.error.HTTPError as he:
+                    err_text = he.read().decode('utf-8', errors='ignore')
+                    last_error = f"HTTP {he.code} ({model_name}): {err_text[:280]}"
+                    if is_invalid_key_error(he.code, err_text):
+                        break
+                except Exception as ex:
+                    last_error = f"Error con {model_name}: {str(ex)}"
+                if len(tried) >= 8:
+                    break
 
         return {"success": False, "error": last_error}
 
