@@ -272,10 +272,10 @@
                 </div>
               </div>
 
-              <!-- Widget 2: Alertas de Stock Bajo (< 6 unidades) -->
+              <!-- Widget 2: Alertas de Stock Bajo (<= 3 unidades) -->
               <div class="card shadow-sm" style="border-top: 3px solid var(--rose);">
                 <div class="card-header">
-                  <h3 style="color:var(--rose);"><i data-lucide="alert-triangle"></i> Stock Bajo (&lt; 6 bot.)</h3>
+                  <h3 style="color:var(--rose);"><i data-lucide="alert-triangle"></i> Stock Bajo (&le; 3 bot.)</h3>
                 </div>
                 <div class="card-body p-0">
                   <div class="table-responsive">
@@ -673,8 +673,8 @@
             <div class="toolbar-actions" style="display:flex; gap:0.5rem; flex-wrap:wrap; align-items:center;">
               <select id="filter-stock-estado" class="form-control" style="width:auto; padding:0.4rem 0.8rem;">
                 <option value="">-- Todos los Estados --</option>
-                <option value="en_stock">En Stock (&gt; 6)</option>
-                <option value="stock_bajo">Stock Bajo (&le; 6)</option>
+                <option value="en_stock">En Stock (&gt; 3)</option>
+                <option value="stock_bajo">Stock Bajo (&le; 3)</option>
                 <option value="sin_stock">Sin Stock (0)</option>
               </select>
               <input type="number" id="filter-stock-costo-min" class="form-control" placeholder="Costo Mín ($)" style="width:130px; padding:0.4rem 0.6rem;">
@@ -977,6 +977,6 @@
   <!-- TOAST NOTIFICATION -->
   <div id="toast-container" class="toast-container"></div>
 
-  <script src="app.js?v=7.2.4_memb_precio_gemini35"></script>
+  <script src="app.js?v=7.2.6_cavabot_tools"></script>
 </body>
 </html>

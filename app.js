@@ -1649,7 +1649,7 @@
       }
     }
 
-    // Render Stock Alerts (< 6 unidades, omitiendo noReponer === true)
+    // Render Stock Alerts (<= 3 unidades, omitiendo noReponer === true)
     const alertsTbody = document.getElementById('tbody-dash-alerts');
     if (alertsTbody) {
       alertsTbody.innerHTML = '';
@@ -1659,7 +1659,7 @@
           ...a,
           stock: getArticuloMetrics(a.id).stock
         }))
-        .filter(a => a.stock < 6)
+        .filter(a => a.stock <= 3)
         .sort((a, b) => {
           if (a.stock !== b.stock) return a.stock - b.stock;
           const nameA = `${a.bodega} ${a.etiqueta}`.toLowerCase();
@@ -1668,7 +1668,7 @@
         });
 
       if (lowStockArts.length === 0) {
-        alertsTbody.innerHTML = `<tr><td colspan="5" class="text-center text-muted">No hay productos con stock crítico (&lt; 6 unidades)</td></tr>`;
+        alertsTbody.innerHTML = `<tr><td colspan="5" class="text-center text-muted">No hay productos con stock crítico (&le; 3 unidades)</td></tr>`;
       } else {
         let html = '';
         lowStockArts.forEach(a => {
@@ -2161,9 +2161,9 @@
 
       let matchEstado = true;
       if (estadoFilter === 'en_stock') {
-        matchEstado = metrics.stock > 6;
+        matchEstado = metrics.stock > 3;
       } else if (estadoFilter === 'stock_bajo') {
-        matchEstado = metrics.stock > 0 && metrics.stock <= 6;
+        matchEstado = metrics.stock > 0 && metrics.stock <= 3;
       } else if (estadoFilter === 'sin_stock') {
         matchEstado = metrics.stock === 0;
       }
@@ -2197,7 +2197,7 @@
       if (metrics.stock === 0) {
         badgeClass = 'badge-danger';
         estadoText = 'Sin Stock';
-      } else if (metrics.stock <= 6) {
+      } else if (metrics.stock <= 3) {
         badgeClass = 'badge-warning';
         estadoText = 'Stock Bajo';
       }
@@ -5045,8 +5045,8 @@
         const matchSearch = a.bodega.toLowerCase().includes(searchVal) || a.etiqueta.toLowerCase().includes(searchVal) || a.cepa.toLowerCase().includes(searchVal);
         const metrics = getArticuloMetrics(a.id);
         let matchEstado = true;
-        if (estadoFilter === 'en_stock') matchEstado = metrics.stock > 6;
-        else if (estadoFilter === 'stock_bajo') matchEstado = metrics.stock > 0 && metrics.stock <= 6;
+        if (estadoFilter === 'en_stock') matchEstado = metrics.stock > 3;
+        else if (estadoFilter === 'stock_bajo') matchEstado = metrics.stock > 0 && metrics.stock <= 3;
         else if (estadoFilter === 'sin_stock') matchEstado = metrics.stock === 0;
         const costo = metrics.ultimoCostoUnitario || 0;
         const matchMin = minCosto === null || isNaN(minCosto) || costo >= minCosto;
@@ -5059,7 +5059,7 @@
         const cajasEquiv = Math.floor(metrics.stock / uxb);
         const botellasSueltas = metrics.stock % uxb;
         const totalVal = metrics.valorInventarioFifo !== undefined ? metrics.valorInventarioFifo : (metrics.stock * metrics.ultimoCostoUnitario);
-        const estadoText = metrics.stock === 0 ? 'Sin Stock' : (metrics.stock <= 6 ? 'Stock Bajo' : 'En Stock');
+        const estadoText = metrics.stock === 0 ? 'Sin Stock' : (metrics.stock <= 3 ? 'Stock Bajo' : 'En Stock');
         return [
           a.bodega,
           a.etiqueta,
@@ -5416,132 +5416,577 @@
     });
   };
 
-  function buildCavaBotContext() {
-    const now = new Date();
-    const todayStr = now.toISOString().split('T')[0];
-    const currentMonth = now.getMonth();
+  function normalizeSearchText(str) {
+    return String(str || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .trim();
+  }
 
+  function getSalidaMembresiaTipoNormalized(s, membMap) {
+    if (!s || s.tipoVenta !== 'MEMBRESIA') return '';
+    const memb = membMap ? membMap.get(String(s.membresiaId)) : (state.membresias || []).find(m => String(m.id) === String(s.membresiaId));
+    const raw = (memb && memb.tipo) ? memb.tipo : (s.detalle || '');
+    const norm = normalizeSearchText(raw);
+    if (norm.includes('elite')) return 'Élite';
+    if (norm.includes('selec')) return 'Selección';
+    return (memb && memb.tipo) ? memb.tipo : 'Selección';
+  }
+
+  function runCavaBotTool(name, rawArgs) {
+    const args = rawArgs && typeof rawArgs === 'object' ? rawArgs : {};
     const artMap = new Map((state.articulos || []).map(a => [String(a.id), a]));
     const cliMap = new Map((state.clientes || []).map(c => [String(c.id), c]));
+    const membMap = new Map((state.membresias || []).map(m => [String(m.id), m]));
     const provMap = new Map((state.proveedores || []).map(p => [String(p.id), p]));
 
-    // 1. Resumen mensual exacto
-    const monthly = getMonthlyEvolutionData();
-    const monthlyLines = monthly.map(m => {
-      const tot = m.membElite + m.membSeleccion + m.ventasBotella;
-      const margen = tot > 0 ? Math.round((m.gananciaNominal / tot) * 100) : 0;
-      return `- ${m.name} (${m.key}): Élite $${Math.round(m.membElite)} | Selección $${Math.round(m.membSeleccion)} | Botellas $${Math.round(m.ventasBotella)} | Total Facturado $${Math.round(tot)} | Ganancia PEPS $${Math.round(m.gananciaNominal)} (${margen}%) | ${m.botellasTotal} bot.`;
-    });
+    if (name === 'consultar_ventas') {
+      const fDesde = String(args.fecha_desde || '').trim().substring(0, 10);
+      const fHasta = String(args.fecha_hasta || '').trim().substring(0, 10);
+      const tipoFiltro = normalizeSearchText(args.tipo_venta || 'todas');
+      const estadoFiltro = normalizeSearchText(args.estado || 'todos');
+      const cliQuery = normalizeSearchText(args.cliente_buscar || '');
+      const vinoQuery = normalizeSearchText(args.vino_buscar || '');
 
-    // 2. Inventario y precios por artículo
-    let totalStockBot = 0;
-    let totalStockVal = 0;
-    const stockLines = getSortedArticulos().map(a => {
-      const m = getArticuloMetrics(a.id);
-      totalStockBot += m.stock;
-      const valFifo = m.valorInventarioFifo !== undefined ? m.valorInventarioFifo : (m.stock * m.ultimoCostoUnitario);
-      totalStockVal += valFifo;
-      const lastEnt = [...(state.entradas || [])]
-        .filter(e => String(e.articuloId) === String(a.id))
-        .sort((x, y) => (Number(y.numeroCompra) || 0) - (Number(x.numeroCompra) || 0))[0];
-      const pvPub = lastEnt ? (Number(lastEnt.precioVentaPublico) || 0) : 0;
-      const pvClub = lastEnt ? (Number(lastEnt.precioVentaClub) || 0) : 0;
-      return `- ${a.bodega} - ${a.etiqueta} (${a.cepa}) | Stock:${m.stock} bot (UxB:${a.uxb}) | CostoUnit:$${Math.round(m.ultimoCostoUnitario)} | ValStock:$${Math.round(valFifo)} | PvPub:$${Math.round(pvPub)} | PvClub:$${Math.round(pvClub)}${a.noReponer ? ' [NO REPONER]' : ''}`;
-    });
+      const filtered = (state.salidas || []).filter(s => {
+        const dateOnly = String(s.fecha || '').trim().substring(0, 10);
+        if (fDesde && (!dateOnly || dateOnly < fDesde)) return false;
+        if (fHasta && (!dateOnly || dateOnly > fHasta)) return false;
 
-    // 3. Clientes + totales históricos
-    const clientSpend = new Map();
-    (state.salidas || []).forEach(s => {
-      const cid = String(s.clienteId);
-      const curr = clientSpend.get(cid) || { total: 0, bot: 0, ops: 0, lastDate: '' };
-      curr.total += (Number(s.precioUnitario) || 0) * (Number(s.cantidadBotellas) || 0);
-      curr.bot += (Number(s.cantidadBotellas) || 0);
-      curr.ops += 1;
-      const d = String(s.fecha || '').substring(0, 10);
-      if (d > curr.lastDate) curr.lastDate = d;
-      clientSpend.set(cid, curr);
-    });
+        const isCompleted = s.pagado !== false && s.entregado !== false;
+        if (estadoFiltro === 'completadas' && !isCompleted) return false;
+        if (estadoFiltro === 'pendientes' && isCompleted) return false;
 
-    const clientLines = (state.clientes || []).map(c => {
-      const tipo = getClienteMembresiaTipo(c) || 'Sin Membresía';
-      const st = clientSpend.get(String(c.id)) || { total: 0, bot: 0, ops: 0, lastDate: '-' };
-      const bParsed = parseBirthDate(c.fechaNacimiento);
-      const isBdayMonth = bParsed && bParsed.month === currentMonth ? ' [CUMPLE ESTE MES]' : '';
-      return `- ${c.nombre} ${c.apellido} | ${tipo} | TotalComprado:$${Math.round(st.total)} (${st.bot} bot, últ:${st.lastDate}) | Loc:${c.localidad || '-'}, ${c.provincia || '-'} | Nac:${c.fechaNacimiento || '-'}${isBdayMonth}`;
-    });
+        if (tipoFiltro && tipoFiltro !== 'todas' && tipoFiltro !== 'todos') {
+          if (tipoFiltro === 'botella' && s.tipoVenta !== 'BOTELLA') return false;
+          if (tipoFiltro === 'membresia' && s.tipoVenta !== 'MEMBRESIA') return false;
+          if (tipoFiltro === 'elite') {
+            if (s.tipoVenta !== 'MEMBRESIA' || normalizeSearchText(getSalidaMembresiaTipoNormalized(s, membMap)) !== 'elite') return false;
+          }
+          if (tipoFiltro === 'seleccion') {
+            if (s.tipoVenta !== 'MEMBRESIA' || normalizeSearchText(getSalidaMembresiaTipoNormalized(s, membMap)) !== 'seleccion') return false;
+          }
+        }
 
-    // 4. Membresías
-    const membLines = (state.membresias || []).map(m => {
-      const calc = getMembresiaCalculations(m);
-      const vigente = isMembresiaVigente(m) ? 'Vigente' : 'Vencida';
-      const vinos = calc.items.map(it => {
-        const a = artMap.get(String(it.articuloId));
-        return `${it.cantidad}x ${a ? a.bodega + ' ' + a.etiqueta : it.articuloId}`;
-      }).join(', ');
-      return `- [${m.tipo || 'Selección'}] ${m.codigo} "${m.descripcion}" | $${Math.round(m.precio || 0)} | ${calc.totalBotellas} bot | ${m.fechaDesde} a ${m.fechaHasta} (${vigente}) | Vinos: ${vinos}`;
-    });
+        if (cliQuery) {
+          const cli = cliMap.get(String(s.clienteId));
+          const cName = normalizeSearchText(cli ? `${cli.nombre} ${cli.apellido}` : '');
+          if (!cName.includes(cliQuery)) return false;
+        }
 
-    // 5. Pendientes de pago o entrega
-    const pendGroups = new Map();
-    (state.salidas || []).filter(s => s.pagado === false || s.entregado === false).forEach(s => {
-      const k = getSalidaTransKey(s);
-      if (!pendGroups.has(k)) pendGroups.set(k, []);
-      pendGroups.get(k).push(s);
-    });
-    const pendLines = Array.from(pendGroups.values()).map(items => {
-      const f = items[0];
-      const cli = cliMap.get(String(f.clienteId));
-      const cName = cli ? `${cli.nombre} ${cli.apellido}` : f.clienteId;
-      const tot = items.reduce((acc, i) => acc + (Number(i.precioUnitario) || 0) * (Number(i.cantidadBotellas) || 0), 0);
-      const bot = items.reduce((acc, i) => acc + (Number(i.cantidadBotellas) || 0), 0);
-      return `- ${f.fecha} | ${cName} | ${f.tipoVenta} (${f.detalle || ''}) | ${bot} bot | $${Math.round(tot)} | Pagado:${f.pagado !== false ? 'SI' : 'NO'} | Entregado:${f.entregado !== false ? 'SI' : 'NO'}`;
-    });
+        if (vinoQuery) {
+          const art = artMap.get(String(s.articuloId));
+          const aName = normalizeSearchText(art ? `${art.bodega} ${art.etiqueta} ${art.cepa}` : (s.detalle || ''));
+          if (!aName.includes(vinoQuery)) return false;
+        }
 
-    // 6. Proveedores
-    const provLines = (state.proveedores || []).map(p => {
-      const compras = (state.entradas || []).filter(e => String(e.proveedorId) === String(p.id));
-      const inv = compras.reduce((acc, e) => {
-        const isBot = e.unidadEntrada === 'BOTELLA';
-        const pc = Number(e.precioCaja) || 0;
-        const ad = Number(e.costoAdicionalCaja) || 0;
-        return acc + (isBot ? (Number(e.unidadesSumadas) || 0) * (pc + ad) : (Number(e.cantidadCajas) || 0) * (pc + ad));
-      }, 0);
-      return `- ${p.nombre} | ${compras.length} compras | Inversión total: $${Math.round(inv)}`;
-    });
+        return true;
+      });
 
-    // 7. Últimas 180 salidas con nombres resueltos
-    const sortedSalidas = [...(state.salidas || [])].sort((a, b) => String(b.fecha || '').localeCompare(String(a.fecha || '')));
-    const salLines = sortedSalidas.slice(0, 180).map(s => {
-      const cli = cliMap.get(String(s.clienteId));
-      const art = artMap.get(String(s.articuloId));
-      const cName = cli ? `${cli.nombre} ${cli.apellido}` : 'N/A';
-      const aName = art ? `${art.bodega} ${art.etiqueta}` : 'N/A';
-      const tot = (Number(s.precioUnitario) || 0) * (Number(s.cantidadBotellas) || 0);
-      return `- ${s.fecha} | ${cName} | ${s.tipoVenta} | ${aName} | ${s.cantidadBotellas} bot | Total:$${Math.round(tot)} | GanPEPS:$${Math.round(Number(s.gananciaNominal) || 0)}`;
-    });
+      const txGroups = new Map();
+      let totalBotellas = 0;
+      let totalFacturado = 0;
+      let gananciaTotal = 0;
+      let factElite = 0;
+      let factSeleccion = 0;
+      let factBotella = 0;
+      let botElite = 0;
+      let botSeleccion = 0;
+      let botBotella = 0;
 
-    // 8. Últimas 80 entradas con nombres resueltos
-    const sortedEntradas = [...(state.entradas || [])].sort((a, b) => (Number(b.numeroCompra) || 0) - (Number(a.numeroCompra) || 0));
-    const entLines = sortedEntradas.slice(0, 80).map(e => {
-      const art = artMap.get(String(e.articuloId));
-      const prov = provMap.get(String(e.proveedorId));
-      const aName = art ? `${art.bodega} ${art.etiqueta}` : 'N/A';
-      const pName = prov ? prov.nombre : 'N/A';
-      return `- Compra #${e.numeroCompra} (${e.fecha}) | ${aName} | Prov:${pName} | +${e.unidadesSumadas} bot | Precio:${e.precioCaja} (${e.unidadEntrada || 'CAJA'}) + Adic:${e.costoAdicionalCaja || 0}`;
-    });
+      const wineAgg = new Map();
+      const cliAgg = new Map();
 
-    return [
-      `FECHA HOY: ${todayStr}`,
-      `RESUMEN GLOBAL: ${totalStockBot} botellas en cava | Valoración stock: $${Math.round(totalStockVal)} | ${(state.articulos || []).length} vinos | ${(state.clientes || []).length} clientes | ${(state.salidas || []).length} registros de ventas | ${pendLines.length} ventas pendientes de cobro/entrega.`,
-      `\nEVOLUCIÓN MENSUAL:\n${monthlyLines.join('\n') || 'Sin datos'}`,
-      `\nPENDIENTES DE PAGO O ENTREGA (${pendLines.length}):\n${pendLines.join('\n') || 'Ninguno'}`,
-      `\nCATÁLOGO Y STOCK ACTUAL (${stockLines.length}):\n${stockLines.join('\n')}`,
-      `\nMEMBRESÍAS (${membLines.length}):\n${membLines.join('\n')}`,
-      `\nCLIENTES (${clientLines.length}):\n${clientLines.join('\n')}`,
-      `\nPROVEEDORES (${provLines.length}):\n${provLines.join('\n')}`,
-      `\nÚLTIMAS VENTAS / SALIDAS (${salLines.length} de ${(state.salidas || []).length}):\n${salLines.join('\n')}`,
-      `\nÚLTIMAS COMPRAS / ENTRADAS (${entLines.length} de ${(state.entradas || []).length}):\n${entLines.join('\n')}`
-    ].join('\n');
+      filtered.forEach(s => {
+        const cant = Number(s.cantidadBotellas) || 0;
+        const pu = Number(s.precioUnitario) || 0;
+        const rev = pu * cant;
+        let gan = Number(s.gananciaNominal);
+        if (s.gananciaNominal === undefined || s.gananciaNominal === null || isNaN(gan)) {
+          gan = calculateFifoConsumption(s.articuloId, cant, pu, s.id).gananciaNominal || 0;
+        }
+
+        totalBotellas += cant;
+        totalFacturado += rev;
+        gananciaTotal += gan;
+
+        if (s.tipoVenta === 'MEMBRESIA') {
+          const mTipo = getSalidaMembresiaTipoNormalized(s, membMap);
+          if (normalizeSearchText(mTipo) === 'elite') {
+            factElite += rev;
+            botElite += cant;
+          } else {
+            factSeleccion += rev;
+            botSeleccion += cant;
+          }
+        } else {
+          factBotella += rev;
+          botBotella += cant;
+        }
+
+        const tKey = getSalidaTransKey(s);
+        if (!txGroups.has(tKey)) {
+          txGroups.set(tKey, {
+            transKey: tKey,
+            fecha: String(s.fecha || '').trim(),
+            clienteId: String(s.clienteId || ''),
+            tipoVenta: s.tipoVenta,
+            membTipo: getSalidaMembresiaTipoNormalized(s, membMap),
+            membresiaId: s.membresiaId,
+            detalle: s.detalle || '',
+            botellas: 0,
+            total: 0,
+            ganancia: 0,
+            pagado: true,
+            entregado: true,
+            items: []
+          });
+        }
+        const tx = txGroups.get(tKey);
+        tx.botellas += cant;
+        tx.total += rev;
+        tx.ganancia += gan;
+        if (s.pagado === false) tx.pagado = false;
+        if (s.entregado === false) tx.entregado = false;
+        const art = artMap.get(String(s.articuloId));
+        tx.items.push(`${cant}x ${art ? `${art.bodega} ${art.etiqueta}` : 'Vino'}`);
+
+        const artKey = String(s.articuloId);
+        const wCurr = wineAgg.get(artKey) || { vino: art ? `${art.bodega} - ${art.etiqueta}` : 'N/A', cepa: art ? art.cepa : '', botellas: 0, facturado: 0, ganancia: 0 };
+        wCurr.botellas += cant;
+        wCurr.facturado += rev;
+        wCurr.ganancia += gan;
+        wineAgg.set(artKey, wCurr);
+
+        const cliKey = String(s.clienteId);
+        const cli = cliMap.get(cliKey);
+        const cCurr = cliAgg.get(cliKey) || { cliente: cli ? `${cli.nombre} ${cli.apellido}` : 'Cliente N/A', txKeys: new Set(), botellas: 0, facturado: 0 };
+        cCurr.txKeys.add(tKey);
+        cCurr.botellas += cant;
+        cCurr.facturado += rev;
+        cliAgg.set(cliKey, cCurr);
+      });
+
+      let opsElite = 0;
+      let opsSeleccion = 0;
+      let opsBotella = 0;
+      let pendPago = 0;
+      let pendEntrega = 0;
+
+      const txList = Array.from(txGroups.values()).sort((a, b) => String(b.fecha).localeCompare(String(a.fecha)));
+      txList.forEach(tx => {
+        if (tx.tipoVenta === 'MEMBRESIA') {
+          if (normalizeSearchText(tx.membTipo) === 'elite') opsElite++;
+          else opsSeleccion++;
+        } else {
+          opsBotella++;
+        }
+        if (!tx.pagado) pendPago++;
+        if (!tx.entregado) pendEntrega++;
+      });
+
+      const topVinos = Array.from(wineAgg.values())
+        .sort((a, b) => b.botellas - a.botellas)
+        .slice(0, 10)
+        .map(w => ({ ...w, facturado: Math.round(w.facturado), ganancia: Math.round(w.ganancia) }));
+
+      const topClientes = Array.from(cliAgg.values())
+        .sort((a, b) => b.facturado - a.facturado)
+        .slice(0, 10)
+        .map(c => ({ cliente: c.cliente, cantidadVentas: c.txKeys.size, botellas: c.botellas, facturado: Math.round(c.facturado) }));
+
+      return {
+        filtroAplicado: {
+          fecha_desde: fDesde || 'inicio',
+          fecha_hasta: fHasta || 'hoy',
+          tipo_venta: args.tipo_venta || 'TODAS',
+          estado: args.estado || 'TODOS',
+          cliente_buscar: args.cliente_buscar || '',
+          vino_buscar: args.vino_buscar || ''
+        },
+        cantidadVentasOperaciones: txList.length,
+        desgloseCantidadVentas: {
+          membresiaElite: opsElite,
+          membresiaSeleccion: opsSeleccion,
+          ventaPorBotella: opsBotella
+        },
+        cantidadLineasRegistro: filtered.length,
+        totalBotellasVendidas: totalBotellas,
+        totalFacturadoARS: Math.round(totalFacturado),
+        gananciaNominalPEPS_ARS: Math.round(gananciaTotal),
+        margenPorcentaje: totalFacturado > 0 ? Number(((gananciaTotal / totalFacturado) * 100).toFixed(1)) : 0,
+        ticketPromedioPorVentaARS: txList.length > 0 ? Math.round(totalFacturado / txList.length) : 0,
+        facturacionPorTipoARS: {
+          membresiaElite: Math.round(factElite),
+          membresiaSeleccion: Math.round(factSeleccion),
+          ventaPorBotella: Math.round(factBotella)
+        },
+        botellasPorTipo: {
+          membresiaElite: botElite,
+          membresiaSeleccion: botSeleccion,
+          ventaPorBotella: botBotella
+        },
+        pendientesEnPeriodo: {
+          sinPagar: pendPago,
+          sinEntregar: pendEntrega
+        },
+        topVinos,
+        topClientes,
+        detalleOperaciones: txList.slice(0, 35).map(tx => {
+          const cli = cliMap.get(tx.clienteId);
+          return {
+            fecha: tx.fecha,
+            cliente: cli ? `${cli.nombre} ${cli.apellido}` : 'Cliente N/A',
+            tipo: tx.tipoVenta === 'MEMBRESIA' ? `Membresía ${tx.membTipo}` : 'Botella',
+            vinos: tx.items.join(', '),
+            botellas: tx.botellas,
+            totalARS: Math.round(tx.total),
+            gananciaPEPS_ARS: Math.round(tx.ganancia),
+            pagado: tx.pagado,
+            entregado: tx.entregado
+          };
+        }),
+        notaDetalleTruncado: txList.length > 35 ? `Se muestran las 35 operaciones más recientes de ${txList.length}, pero todos los totales y conteos están calculados sobre el 100% (${txList.length} ventas).` : undefined
+      };
+    }
+
+    if (name === 'consultar_evolucion_mensual') {
+      const limit = Math.max(1, Math.min(36, parseInt(args.meses_atras, 10) || 12));
+      const monthly = getMonthlyEvolutionData();
+
+      // Contar operaciones distintas por mes también
+      const monthOpsMap = new Map();
+      (state.salidas || []).forEach(s => {
+        if (!s.fecha) return;
+        const key = String(s.fecha).trim().substring(0, 7);
+        if (!monthOpsMap.has(key)) {
+          monthOpsMap.set(key, { all: new Set(), elite: new Set(), seleccion: new Set(), botella: new Set() });
+        }
+        const entry = monthOpsMap.get(key);
+        const tk = getSalidaTransKey(s);
+        entry.all.add(tk);
+        if (s.tipoVenta === 'MEMBRESIA') {
+          const mTipo = normalizeSearchText(getSalidaMembresiaTipoNormalized(s, membMap));
+          if (mTipo === 'elite') entry.elite.add(tk);
+          else entry.seleccion.add(tk);
+        } else {
+          entry.botella.add(tk);
+        }
+      });
+
+      const slice = monthly.slice(-limit).map(m => {
+        const ops = monthOpsMap.get(m.key) || { all: new Set(), elite: new Set(), seleccion: new Set(), botella: new Set() };
+        const totalFact = m.membElite + m.membSeleccion + m.ventasBotella;
+        return {
+          mes: m.name,
+          claveMes: m.key,
+          esMesActual: m.isCurrent,
+          cantidadVentasTotales: ops.all.size,
+          ventasElite: ops.elite.size,
+          ventasSeleccion: ops.seleccion.size,
+          ventasBotella: ops.botella.size,
+          membresiasEliteARS: Math.round(m.membElite),
+          membresiasSeleccionARS: Math.round(m.membSeleccion),
+          ventasBotellaARS: Math.round(m.ventasBotella),
+          totalFacturadoARS: Math.round(totalFact),
+          gananciaNominalPEPS_ARS: Math.round(m.gananciaNominal),
+          margenPorcentaje: totalFact > 0 ? Number(((m.gananciaNominal / totalFact) * 100).toFixed(1)) : 0,
+          botellasEntregadas: m.botellasTotal
+        };
+      });
+
+      return { meses: slice };
+    }
+
+    if (name === 'consultar_stock') {
+      const buscar = normalizeSearchText(args.buscar || '');
+      const estado = normalizeSearchText(args.estado || 'todos');
+      const incluirNoReponer = args.incluir_no_reponer !== false;
+
+      let totalBotellas = 0;
+      let valorTotalFifo = 0;
+      let countBajo = 0;
+      let countSin = 0;
+
+      const allItems = getSortedArticulos().map(a => {
+        const m = getArticuloMetrics(a.id);
+        const uxb = Number(a.uxb) || 6;
+        const valFifo = m.valorInventarioFifo !== undefined ? m.valorInventarioFifo : (m.stock * m.ultimoCostoUnitario);
+        totalBotellas += m.stock;
+        valorTotalFifo += valFifo;
+        if (!a.noReponer && m.stock > 0 && m.stock <= 3) countBajo++;
+        if (!a.noReponer && m.stock === 0) countSin++;
+
+        const lastEnt = [...(state.entradas || [])]
+          .filter(e => String(e.articuloId) === String(a.id))
+          .sort((x, y) => (Number(y.numeroCompra) || 0) - (Number(x.numeroCompra) || 0))[0];
+
+        return {
+          bodega: a.bodega,
+          etiqueta: a.etiqueta,
+          cepa: a.cepa,
+          stockBotellas: m.stock,
+          uxb,
+          cajasEquiv: Math.floor(m.stock / uxb),
+          botellasSueltas: m.stock % uxb,
+          ultimoCostoUnitarioARS: Math.round(m.ultimoCostoUnitario || 0),
+          valorStockFIFO_ARS: Math.round(valFifo),
+          precioPublicoARS: lastEnt ? Math.round(Number(lastEnt.precioVentaPublico) || 0) : 0,
+          precioBorraClubARS: lastEnt ? Math.round(Number(lastEnt.precioVentaClub) || 0) : 0,
+          noReponer: !!a.noReponer,
+          estado: m.stock === 0 ? 'Sin Stock' : (m.stock <= 3 ? 'Stock Bajo' : 'En Stock')
+        };
+      });
+
+      const filtered = allItems.filter(it => {
+        if (!incluirNoReponer && it.noReponer) return false;
+        if (buscar && !normalizeSearchText(`${it.bodega} ${it.etiqueta} ${it.cepa}`).includes(buscar)) return false;
+        if (estado === 'stock_bajo') return !it.noReponer && it.stockBotellas <= 3;
+        if (estado === 'sin_stock') return !it.noReponer && it.stockBotellas === 0;
+        if (estado === 'en_stock') return it.stockBotellas > 3;
+        return true;
+      });
+
+      return {
+        resumenCava: {
+          totalArticulosCatalogo: allItems.length,
+          totalBotellasEnCava: totalBotellas,
+          valoracionTotalFIFO_ARS: Math.round(valorTotalFifo),
+          vinosStockBajoHasta3Bot: countBajo,
+          vinosSinStock: countSin
+        },
+        cantidadCoincidencias: filtered.length,
+        vinos: filtered.slice(0, 60)
+      };
+    }
+
+    if (name === 'consultar_clientes') {
+      const buscar = normalizeSearchText(args.buscar || '');
+      const tipoFiltro = normalizeSearchText(args.tipo_membresia || 'todos');
+      const cumpleMes = args.solo_cumpleanos_mes ? (parseInt(args.solo_cumpleanos_mes, 10) || (new Date().getMonth() + 1)) : null;
+      const ordenarPor = normalizeSearchText(args.ordenar_por || 'facturacion');
+
+      const cliStats = new Map();
+      (state.salidas || []).forEach(s => {
+        const cid = String(s.clienteId);
+        if (!cliStats.has(cid)) {
+          cliStats.set(cid, { total: 0, botellas: 0, txKeys: new Set(), lastDate: '' });
+        }
+        const st = cliStats.get(cid);
+        st.total += (Number(s.precioUnitario) || 0) * (Number(s.cantidadBotellas) || 0);
+        st.botellas += (Number(s.cantidadBotellas) || 0);
+        st.txKeys.add(getSalidaTransKey(s));
+        const d = String(s.fecha || '').substring(0, 10);
+        if (d > st.lastDate) st.lastDate = d;
+      });
+
+      let countElite = 0;
+      let countSeleccion = 0;
+      let countSin = 0;
+
+      const allClientes = (state.clientes || []).map(c => {
+        const tipo = getClienteMembresiaTipo(c) || 'Sin Membresía';
+        const normTipo = normalizeSearchText(tipo);
+        if (normTipo === 'elite') countElite++;
+        else if (normTipo === 'seleccion') countSeleccion++;
+        else countSin++;
+
+        const st = cliStats.get(String(c.id)) || { total: 0, botellas: 0, txKeys: new Set(), lastDate: '' };
+        const bParsed = parseBirthDate(c.fechaNacimiento);
+        return {
+          nombreCompleto: `${c.nombre || ''} ${c.apellido || ''}`.trim(),
+          membresia: tipo,
+          cantidadVentas: st.txKeys.size,
+          botellasHistoricas: st.botellas,
+          totalCompradoARS: Math.round(st.total),
+          ultimaCompra: st.lastDate || '-',
+          fechaNacimiento: c.fechaNacimiento || '-',
+          mesNacimiento: bParsed ? (bParsed.month + 1) : null,
+          diaNacimiento: bParsed ? bParsed.day : null,
+          telefono: c.telefono || '-',
+          ubicacion: `${c.localidad || '-'}, ${c.provincia || '-'}`
+        };
+      });
+
+      let filtered = allClientes.filter(c => {
+        if (buscar && !normalizeSearchText(`${c.nombreCompleto} ${c.ubicacion} ${c.telefono}`).includes(buscar)) return false;
+        if (tipoFiltro === 'elite' && normalizeSearchText(c.membresia) !== 'elite') return false;
+        if (tipoFiltro === 'seleccion' && normalizeSearchText(c.membresia) !== 'seleccion') return false;
+        if (tipoFiltro === 'sin_membresia' && normalizeSearchText(c.membresia) !== 'sin membresia') return false;
+        if (cumpleMes && c.mesNacimiento !== cumpleMes) return false;
+        return true;
+      });
+
+      filtered.sort((a, b) => {
+        if (ordenarPor === 'botellas') return b.botellasHistoricas - a.botellasHistoricas;
+        if (ordenarPor === 'nombre') return a.nombreCompleto.localeCompare(b.nombreCompleto, 'es', { sensitivity: 'base' });
+        if (cumpleMes) return (a.diaNacimiento || 99) - (b.diaNacimiento || 99);
+        return b.totalCompradoARS - a.totalCompradoARS;
+      });
+
+      return {
+        resumenClientes: {
+          totalRegistrados: allClientes.length,
+          membresiaElite: countElite,
+          membresiaSeleccion: countSeleccion,
+          sinMembresia: countSin
+        },
+        cantidadCoincidencias: filtered.length,
+        clientes: filtered.slice(0, 60)
+      };
+    }
+
+    if (name === 'consultar_compras') {
+      const fDesde = String(args.fecha_desde || '').trim().substring(0, 10);
+      const fHasta = String(args.fecha_hasta || '').trim().substring(0, 10);
+      const provQuery = normalizeSearchText(args.proveedor_buscar || '');
+      const vinoQuery = normalizeSearchText(args.vino_buscar || '');
+
+      const filtered = (state.entradas || []).filter(e => {
+        const d = String(e.fecha || '').trim().substring(0, 10);
+        if (fDesde && (!d || d < fDesde)) return false;
+        if (fHasta && (!d || d > fHasta)) return false;
+        if (provQuery) {
+          const p = provMap.get(String(e.proveedorId));
+          if (!normalizeSearchText(p ? p.nombre : '').includes(provQuery)) return false;
+        }
+        if (vinoQuery) {
+          const a = artMap.get(String(e.articuloId));
+          if (!normalizeSearchText(a ? `${a.bodega} ${a.etiqueta} ${a.cepa}` : '').includes(vinoQuery)) return false;
+        }
+        return true;
+      });
+
+      let totalBot = 0;
+      let totalInv = 0;
+      const provAgg = new Map();
+
+      const mapped = filtered
+        .sort((a, b) => (Number(b.numeroCompra) || 0) - (Number(a.numeroCompra) || 0))
+        .map(e => {
+          const a = artMap.get(String(e.articuloId));
+          const p = provMap.get(String(e.proveedorId));
+          const isBot = e.unidadEntrada === 'BOTELLA';
+          const pc = Number(e.precioCaja) || 0;
+          const ad = Number(e.costoAdicionalCaja) || 0;
+          const un = Number(e.unidadesSumadas) || 0;
+          const cj = Number(e.cantidadCajas) || 0;
+          const tot = isBot ? (un * (pc + ad)) : (cj * (pc + ad));
+          totalBot += un;
+          totalInv += tot;
+
+          const pName = p ? p.nombre : 'N/A';
+          const pCurr = provAgg.get(pName) || { proveedor: pName, compras: 0, botellas: 0, inversionARS: 0 };
+          pCurr.compras++;
+          pCurr.botellas += un;
+          pCurr.inversionARS += tot;
+          provAgg.set(pName, pCurr);
+
+          return {
+            numeroCompra: e.numeroCompra,
+            fecha: e.fecha,
+            vino: a ? `${a.bodega} - ${a.etiqueta}` : 'N/A',
+            proveedor: pName,
+            botellasIngresadas: un,
+            totalCompraARS: Math.round(tot)
+          };
+        });
+
+      return {
+        cantidadCompras: mapped.length,
+        totalBotellasIngresadas: totalBot,
+        inversionTotalARS: Math.round(totalInv),
+        porProveedor: Array.from(provAgg.values()).map(x => ({ ...x, inversionARS: Math.round(x.inversionARS) })),
+        compras: mapped.slice(0, 40)
+      };
+    }
+
+    return { error: `Herramienta desconocida: ${name}` };
+  }
+
+  const CAVABOT_TOOL_DECLARATIONS = [
+    {
+      name: 'consultar_ventas',
+      description: 'Calcula con precisión matemática sobre el 100% del historial de ventas/salidas: cantidad exacta de operaciones de venta (agrupando las líneas de una membresía como 1 venta), desglose entre Membresía Élite, Membresía Selección y Venta por Botella, botellas vendidas, facturación en ARS, ganancia PEPS, margen %, pendientes de cobro/entrega, top vinos y top clientes para cualquier rango de fechas o filtros.',
+      parameters: {
+        type: 'OBJECT',
+        properties: {
+          fecha_desde: { type: 'STRING', description: 'Fecha inicial inclusive en formato YYYY-MM-DD (opcional).' },
+          fecha_hasta: { type: 'STRING', description: 'Fecha final inclusive en formato YYYY-MM-DD (opcional).' },
+          tipo_venta: { type: 'STRING', description: 'Filtrar por TODAS, BOTELLA, MEMBRESIA, ELITE o SELECCION (opcional).' },
+          estado: { type: 'STRING', description: 'Filtrar por TODOS, COMPLETADAS o PENDIENTES (opcional).' },
+          cliente_buscar: { type: 'STRING', description: 'Nombre o apellido parcial del cliente (opcional).' },
+          vino_buscar: { type: 'STRING', description: 'Bodega, etiqueta o cepa parcial del vino (opcional).' }
+        }
+      }
+    },
+    {
+      name: 'consultar_evolucion_mensual',
+      description: 'Obtiene la serie histórica exacta mes a mes con cantidad de ventas por tipo, facturación de Membresías Élite, Membresías Selección, Ventas por Botella, Total Facturado, Ganancia PEPS, margen % y botellas entregadas.',
+      parameters: {
+        type: 'OBJECT',
+        properties: {
+          meses_atras: { type: 'INTEGER', description: 'Cantidad de meses hacia atrás a devolver (por defecto 12).' }
+        }
+      }
+    },
+    {
+      name: 'consultar_stock',
+      description: 'Consulta el inventario real en vivo de toda la cava: total de botellas, valoración FIFO en ARS, vinos con stock bajo (<= 3 botellas), sin stock y detalle por vino.',
+      parameters: {
+        type: 'OBJECT',
+        properties: {
+          buscar: { type: 'STRING', description: 'Texto para filtrar por bodega, etiqueta o cepa (opcional).' },
+          estado: { type: 'STRING', description: 'TODOS, STOCK_BAJO (<=3 bot.), SIN_STOCK (0 bot.) o EN_STOCK (>3 bot.).' },
+          incluir_no_reponer: { type: 'BOOLEAN', description: 'Si false, omite vinos marcados como No Reponer (útil para alertas de reposición).' }
+        }
+      }
+    },
+    {
+      name: 'consultar_clientes',
+      description: 'Consulta el maestro de clientes completo con membresía asignada (Élite, Selección o Sin Membresía), total comprado, cantidad de ventas, botellas históricas, fecha de última compra y cumpleaños.',
+      parameters: {
+        type: 'OBJECT',
+        properties: {
+          buscar: { type: 'STRING', description: 'Nombre, apellido, localidad o teléfono parcial (opcional).' },
+          tipo_membresia: { type: 'STRING', description: 'TODOS, ELITE, SELECCION o SIN_MEMBRESIA.' },
+          solo_cumpleanos_mes: { type: 'INTEGER', description: 'Número de mes 1..12 para listar cumpleañeros de ese mes (opcional).' },
+          ordenar_por: { type: 'STRING', description: 'FACTURACION, BOTELLAS o NOMBRE.' }
+        }
+      }
+    },
+    {
+      name: 'consultar_compras',
+      description: 'Consulta compras/entradas de stock a proveedores con fechas, botellas ingresadas e inversión total en ARS.',
+      parameters: {
+        type: 'OBJECT',
+        properties: {
+          fecha_desde: { type: 'STRING', description: 'YYYY-MM-DD (opcional).' },
+          fecha_hasta: { type: 'STRING', description: 'YYYY-MM-DD (opcional).' },
+          proveedor_buscar: { type: 'STRING', description: 'Nombre parcial del proveedor (opcional).' },
+          vino_buscar: { type: 'STRING', description: 'Bodega, etiqueta o cepa parcial (opcional).' }
+        }
+      }
+    }
+  ];
+
+  function buildCavaBotCompactPromptHeader() {
+    const pad = n => String(n).padStart(2, '0');
+    const now = new Date();
+    const todayStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+    const firstOfMonth = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-01`;
+    return (
+      `Eres CavaBot, el analista de negocios IA de BORRA - Vinos de Selección (CavaControl).\n` +
+      `Fecha actual: ${todayStr} (mes actual comenzó el ${firstOfMonth}).\n` +
+      `Tienes acceso a herramientas de cálculo exacto sobre el 100% de la base de datos:\n` +
+      `- consultar_ventas\n- consultar_evolucion_mensual\n- consultar_stock\n- consultar_clientes\n- consultar_compras\n\n` +
+      `REGLAS OBLIGATORIAS:\n` +
+      `1. SIEMPRE llamá a la herramienta correspondiente ANTES de responder cualquier cifra, conteo de ventas, monto, stock o listado. NUNCA calcules de memoria ni inventes números.\n` +
+      `2. En este sistema, una venta por membresía incluye varias botellas/vinos pero cuenta como UNA sola operación de venta (cantidadVentasOperaciones). Cuando te pidan "cantidad de ventas", informá cantidadVentasOperaciones (y podés aclarar cuántas fueron Élite, Selección y Botellas, además del total de botellas vendidas).\n` +
+      `3. Si el usuario pide un período relativo (ej: "este mes", "mes pasado", "última semana", "segunda quincena de noviembre"), convertilo al rango YYYY-MM-DD exacto usando la fecha actual (${todayStr}) y llamá a consultar_ventas.\n` +
+      `4. Respondé en español argentino, claro, directo y con cifras formateadas en Pesos Argentinos ($ con punto de miles, ej: $125.400). Usá negritas (**texto**), viñetas o <table class='cavabot-table'> cuando ayude.`
+    );
   }
 
   function formatCavaBotMarkdownToHtml(text) {
@@ -5624,57 +6069,105 @@
     }
   }
 
-  async function callGeminiDirectFromBrowser(promptText, apiKey, contextSummary, history) {
-    const todayStr = new Date().toISOString().split('T')[0];
-    const systemInstruction =
-      `Eres CavaBot, el analista de negocios e Inteligencia Artificial de BORRA - Vinos de Selección (CavaControl). Fecha actual: ${todayStr}.\n` +
-      `Debes razonar, cruzar datos, detectar oportunidades comerciales, analizar márgenes, stock, reposición, clientes, estacionalidad y responder con precisión absoluta usando exclusivamente los datos reales provistos.\n\n` +
-      `REGLAS:\n` +
-      `1. Responde en español argentino, claro, directo, analítico y accionable.\n` +
-      `2. No inventes datos ni cifras. Si un dato no figura en el contexto, aclaralo.\n` +
-      `3. Verifica todos los cálculos (sumas, márgenes, comparativas) con exactitud.\n` +
-      `4. Formatea importes en Pesos Argentinos ($) con separador de miles (ej: $125.400).\n` +
-      `5. Usa negritas (**texto**), viñetas cortas o tablas HTML (<table class='cavabot-table'>) cuando ayude.\n\n` +
-      `=== DATOS EN VIVO DEL NEGOCIO ===\n${contextSummary}`;
+  async function callGeminiWithToolsBrowser(promptText, apiKey, history) {
+    const systemInstruction = buildCavaBotCompactPromptHeader();
 
-    const contents = [];
+    const baseContents = [];
     (history || []).slice(-8).forEach(h => {
       if (h && h.text) {
-        contents.push({ role: h.role === 'model' ? 'model' : 'user', parts: [{ text: h.text }] });
+        baseContents.push({ role: h.role === 'model' ? 'model' : 'user', parts: [{ text: h.text }] });
       }
     });
-    contents.push({ role: 'user', parts: [{ text: promptText }] });
-
-    const payload = {
-      system_instruction: { parts: [{ text: systemInstruction }] },
-      contents,
-      generationConfig: { temperature: 0.25, maxOutputTokens: 2048 }
-    };
+    baseContents.push({ role: 'user', parts: [{ text: promptText }] });
 
     const isInvalidKeyErr = (status, msg) => {
       if (status === 401 || status === 403) return true;
       return /api key not valid|api_key_invalid|invalid api key|permission denied/i.test(msg || '');
     };
 
-    const tryModel = async (modelName) => {
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(apiKey)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload)
+    const runConversationOnModel = async (modelName, useTools = true) => {
+      const contents = baseContents.map(c => ({ ...c, parts: [...c.parts] }));
+      const toolsUsed = [];
+
+      for (let round = 0; round < 5; round++) {
+        const payload = {
+          system_instruction: { parts: [{ text: systemInstruction }] },
+          contents,
+          generationConfig: { temperature: 0.15, maxOutputTokens: 2048 }
+        };
+        if (useTools) {
+          payload.tools = [{ functionDeclarations: CAVABOT_TOOL_DECLARATIONS }];
         }
-      );
-      const body = await res.json().catch(() => ({}));
-      if (res.ok && body.candidates && body.candidates[0]) {
-        const parts = body.candidates[0].content && body.candidates[0].content.parts ? body.candidates[0].content.parts : [];
-        const replyText = parts.filter(p => p && p.text && !p.thought).map(p => p.text).join('\n').trim();
+
+        const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(apiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          }
+        );
+        const body = await res.json().catch(() => ({}));
+
+        if (!res.ok) {
+          const errMsg = (body && body.error && body.error.message) ? body.error.message : `HTTP ${res.status}`;
+          return { ok: false, status: res.status, errMsg };
+        }
+
+        const cand = body.candidates && body.candidates[0];
+        const candContent = cand && cand.content ? cand.content : null;
+        const parts = candContent && Array.isArray(candContent.parts) ? candContent.parts : [];
+
+        const fnCallParts = parts.filter(p => p && p.functionCall);
+        if (fnCallParts.length > 0) {
+          // Preservar el turno del modelo exactamente (incluyendo thoughtSignature si viene)
+          contents.push({
+            role: candContent.role || 'model',
+            parts: parts
+          });
+
+          const fnResponses = fnCallParts.map(p => {
+            const fc = p.functionCall;
+            toolsUsed.push(fc.name);
+            const toolResult = runCavaBotTool(fc.name, fc.args || {});
+            return {
+              functionResponse: {
+                name: fc.name,
+                response: { result: toolResult }
+              }
+            };
+          });
+
+          contents.push({
+            role: 'user',
+            parts: fnResponses
+          });
+          continue;
+        }
+
+        const replyText = parts
+          .filter(p => p && p.text && !p.thought)
+          .map(p => p.text)
+          .join('\n')
+          .trim();
+
         if (replyText) {
-          return { ok: true, result: { success: true, model: modelName, rawText: replyText, reply: formatCavaBotMarkdownToHtml(replyText) } };
+          return {
+            ok: true,
+            result: {
+              success: true,
+              model: modelName,
+              toolsUsed: Array.from(new Set(toolsUsed)),
+              rawText: replyText,
+              reply: formatCavaBotMarkdownToHtml(replyText)
+            }
+          };
         }
+
+        return { ok: false, status: 500, errMsg: `Respuesta vacía de ${modelName}.` };
       }
-      const errMsg = (body && body.error && body.error.message) ? body.error.message : `HTTP ${res.status}`;
-      return { ok: false, status: res.status, errMsg };
+
+      return { ok: false, status: 500, errMsg: `Se superó el límite de iteraciones de herramientas en ${modelName}.` };
     };
 
     const modelsToTry = ['gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-3-flash-preview', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'];
@@ -5682,10 +6175,18 @@
     let lastError = 'No se pudo conectar con Google Gemini.';
     let authFailed = false;
 
+    const tryCandidate = async (modelName) => {
+      let attempt = await runConversationOnModel(modelName, true);
+      if (!attempt.ok && attempt.status === 400 && /tool|function_declarations|function calling/i.test(attempt.errMsg || '')) {
+        attempt = await runConversationOnModel(modelName, false);
+      }
+      return attempt;
+    };
+
     for (const modelName of modelsToTry) {
       tried.add(modelName);
       try {
-        const attempt = await tryModel(modelName);
+        const attempt = await tryCandidate(modelName);
         if (attempt.ok) return attempt.result;
         lastError = `${modelName}: ${attempt.errMsg}`;
         if (isInvalidKeyErr(attempt.status, attempt.errMsg)) {
@@ -5703,7 +6204,7 @@
         if (tried.has(modelName)) continue;
         tried.add(modelName);
         try {
-          const attempt = await tryModel(modelName);
+          const attempt = await tryCandidate(modelName);
           if (attempt.ok) return attempt.result;
           lastError = `${modelName}: ${attempt.errMsg}`;
           if (isInvalidKeyErr(attempt.status, attempt.errMsg)) break;
@@ -5728,32 +6229,12 @@
     const apiKey = (localStorage.getItem('cavabot_gemini_api_key') || '').trim();
 
     if (apiKey) {
-      const typingDiv = appendCavaBotMessage('✨ <em>Gemini está analizando tu cava, ventas y clientes...</em>', 'bot');
-      const contextSummary = buildCavaBotContext();
+      const typingDiv = appendCavaBotMessage('✨ <em>CavaBot está consultando y calculando tus datos en vivo...</em>', 'bot');
       let result = null;
-
       try {
-        const res = await fetch(`${API_URL}/ai/chat`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            prompt: cleanPrompt,
-            apiKey: apiKey,
-            contextSummary: contextSummary,
-            history: cavabotHistory.slice(-8)
-          })
-        });
-        const data = await res.json().catch(() => ({}));
-        if (res.ok && data.success) {
-          result = data;
-        } else {
-          // Si el backend en Render todavía tiene la versión vieja (ej. gemini-1.5-flash 404), llamamos directo a Gemini 2.5
-          const directRes = await callGeminiDirectFromBrowser(cleanPrompt, apiKey, contextSummary, cavabotHistory.slice(-8));
-          result = directRes.success ? directRes : { success: false, error: directRes.error || data.error || data.message };
-        }
+        result = await callGeminiWithToolsBrowser(cleanPrompt, apiKey, cavabotHistory.slice(-8));
       } catch (e) {
-        const directRes = await callGeminiDirectFromBrowser(cleanPrompt, apiKey, contextSummary, cavabotHistory.slice(-8));
-        result = directRes.success ? directRes : { success: false, error: directRes.error || e.message };
+        result = { success: false, error: e.message };
       }
 
       if (typingDiv) typingDiv.remove();
@@ -5763,7 +6244,12 @@
         cavabotHistory.push({ role: 'model', text: result.rawText || result.reply });
         if (cavabotHistory.length > 16) cavabotHistory = cavabotHistory.slice(-16);
 
-        const modelTag = result.model ? `<div style="margin-top:0.5rem; font-size:0.68rem; color:var(--text-subtle);">✨ Respondido por ${result.model}</div>` : '';
+        const toolsLabel = (result.toolsUsed && result.toolsUsed.length > 0)
+          ? ` &bull; cálculo en vivo`
+          : '';
+        const modelTag = result.model
+          ? `<div style="margin-top:0.5rem; font-size:0.68rem; color:var(--text-subtle);">✨ ${result.model}${toolsLabel}</div>`
+          : '';
         appendCavaBotMessage(`${result.reply}${modelTag}`, 'bot');
       } else {
         appendCavaBotMessage(`
@@ -5780,14 +6266,14 @@
         appendCavaBotMessage(`
           ${responseHtml}
           <div style="margin-top:0.75rem; padding-top:0.5rem; border-top:1px dashed var(--border-color); font-size:0.78rem; color:var(--text-muted);">
-            ⚠️ <em>Respuesta básica local (sin IA). Para razonamiento real sobre tu negocio:</em>
+            ⚠️ <em>Respuesta local automática (sin IA). Para preguntas libres más complejas:</em>
             <br>
             <a href="javascript:void(0)" onclick="window.openCavaBotSettings()" style="color:var(--gold-accent); font-weight:bold; text-decoration:underline;">
               🔑 Configurá tu clave gratuita de Google Gemini
             </a>
           </div>
         `, 'bot');
-      }, 200);
+      }, 180);
     }
   };
 
@@ -5821,7 +6307,7 @@
     const prompt = (rawPrompt || '').toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
 
     // 1. CONSULTAS DE VENTAS / FACTURACIÓN (Quincenas / Meses / Rangos)
-    if (prompt.includes('vendi') || prompt.includes('factur') || prompt.includes('ventas') || prompt.includes('recaud')) {
+    if (prompt.includes('vendi') || prompt.includes('factur') || prompt.includes('venta') || prompt.includes('recaud') || prompt.includes('operacion') || prompt.includes('ganancia') || prompt.includes('resumen')) {
       return answerVentasQuery(prompt, rawPrompt);
     }
 
@@ -5845,83 +6331,126 @@
   }
 
   function answerVentasQuery(prompt, rawPrompt) {
-    let year = 2026;
-    let month = 8; // Default: Septiembre (0-indexed 8)
-
-    if (prompt.includes('septiembre') || prompt.includes('setiembre')) month = 8;
-    else if (prompt.includes('agosto')) month = 7;
-    else if (prompt.includes('julio')) month = 6;
-    else if (prompt.includes('junio')) month = 5;
-    else if (prompt.includes('mayo')) month = 4;
-    else if (prompt.includes('abril')) month = 3;
-    else if (prompt.includes('marzo')) month = 2;
-    else if (prompt.includes('febrero')) month = 1;
-    else if (prompt.includes('enero')) month = 0;
-    else if (prompt.includes('octubre')) month = 9;
-    else if (prompt.includes('noviembre')) month = 10;
-    else if (prompt.includes('diciembre')) month = 11;
-    else if (prompt.includes('este mes')) month = new Date().getMonth();
-    else if (prompt.includes('mes pasado')) {
-      month = new Date().getMonth() - 1;
-      if (month < 0) { month = 11; year -= 1; }
-    }
-
-    let is2ndQuincena = prompt.includes('2da') || prompt.includes('segunda') || prompt.includes('16');
-    let is1stQuincena = prompt.includes('1ra') || prompt.includes('primera') || prompt.includes(' 1') || prompt.includes('15');
-
-    const monthNames = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
-    const monthName = monthNames[month] || 'Septiembre';
-
-    let dayFrom = 1;
-    let dayTo = 31;
-    let periodTitle = `Todo el mes de ${monthName} ${year}`;
-
-    if (is2ndQuincena) {
-      dayFrom = 16;
-      dayTo = 31;
-      periodTitle = `2da Quincena de ${monthName} (16 al 31 de ${monthName} ${year})`;
-    } else if (is1stQuincena) {
-      dayFrom = 1;
-      dayTo = 15;
-      periodTitle = `1ra Quincena de ${monthName} (1 al 15 de ${monthName} ${year})`;
-    }
-
     const pad = n => String(n).padStart(2, '0');
-    const fromStr = `${year}-${pad(month + 1)}-${pad(dayFrom)}`;
-    const toStr = `${year}-${pad(month + 1)}-${pad(dayTo)}`;
+    const fmtDate = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    const now = new Date();
+    const monthNames = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
+    const monthMap = [
+      ['enero', 0], ['febrero', 1], ['marzo', 2], ['abril', 3], ['mayo', 4], ['junio', 5],
+      ['julio', 6], ['agosto', 7], ['septiembre', 8], ['setiembre', 8], ['octubre', 9], ['noviembre', 10], ['diciembre', 11]
+    ];
 
-    const filteredSalidas = (state.salidas || []).filter(s => {
-      const f = (s.fecha || '').substring(0, 10);
-      if (!f) return false;
-      return f >= fromStr && f <= toStr;
-    });
+    let fromStr = '';
+    let toStr = '';
+    let periodTitle = '';
 
-    const totalFacturado = filteredSalidas.reduce((sum, s) => sum + ((Number(s.precioUnitario) || 0) * (Number(s.cantidadBotellas) || 0)), 0);
-    const totalBotellas = filteredSalidas.reduce((sum, s) => sum + (Number(s.cantidadBotellas) || 0), 0);
-    const totalOps = filteredSalidas.length;
-    const totalGanancia = filteredSalidas.reduce((sum, s) => sum + (Number(s.gananciaNominal) || 0), 0);
+    const yearMatch = prompt.match(/\b(20\d{2})\b/);
+    let targetYear = yearMatch ? parseInt(yearMatch[1], 10) : now.getFullYear();
 
-    const porMembresia = filteredSalidas.filter(s => s.tipoVenta === 'MEMBRESIA');
-    const porDirecta = filteredSalidas.filter(s => s.tipoVenta !== 'MEMBRESIA');
+    // 1. Rango explícito YYYY-MM-DD
+    const isoRange = prompt.match(/(\d{4}-\d{2}-\d{2}).{1,15}(\d{4}-\d{2}-\d{2})/);
+    // 2. Rango explícito DD/MM(/YYYY) al DD/MM(/YYYY)
+    const slashRange = prompt.match(/(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\s*(?:al|a|hasta|-)\s*(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?/);
+    // 3. Rango "del D al D de <mes>"
+    const delAlMes = prompt.match(/(?:del?\s+)?(\d{1,2})\s*(?:al|a|hasta|-)\s*(\d{1,2})\s+de\s+(enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre)/);
+    // 4. "ultimos N dias"
+    const lastDaysMatch = prompt.match(/ultim[oa]s?\s+(\d+)\s+dias?/);
 
-    const botMemb = porMembresia.reduce((sum, s) => sum + (Number(s.cantidadBotellas) || 0), 0);
-    const botDirecta = porDirecta.reduce((sum, s) => sum + (Number(s.cantidadBotellas) || 0), 0);
+    if (isoRange) {
+      fromStr = isoRange[1];
+      toStr = isoRange[2];
+      periodTitle = `${fromStr} al ${toStr}`;
+    } else if (slashRange) {
+      const y1 = slashRange[3] ? (slashRange[3].length === 2 ? 2000 + parseInt(slashRange[3], 10) : parseInt(slashRange[3], 10)) : targetYear;
+      const y2 = slashRange[6] ? (slashRange[6].length === 2 ? 2000 + parseInt(slashRange[6], 10) : parseInt(slashRange[6], 10)) : y1;
+      fromStr = `${y1}-${pad(parseInt(slashRange[2], 10))}-${pad(parseInt(slashRange[1], 10))}`;
+      toStr = `${y2}-${pad(parseInt(slashRange[5], 10))}-${pad(parseInt(slashRange[4], 10))}`;
+      periodTitle = `${slashRange[1]}/${slashRange[2]}/${y1} al ${slashRange[4]}/${slashRange[5]}/${y2}`;
+    } else if (delAlMes) {
+      const d1 = parseInt(delAlMes[1], 10);
+      const d2 = parseInt(delAlMes[2], 10);
+      const foundM = monthMap.find(([mName]) => mName === delAlMes[3]);
+      const mIdx = foundM ? foundM[1] : now.getMonth();
+      fromStr = `${targetYear}-${pad(mIdx + 1)}-${pad(d1)}`;
+      toStr = `${targetYear}-${pad(mIdx + 1)}-${pad(d2)}`;
+      periodTitle = `${d1} al ${d2} de ${monthNames[mIdx]} ${targetYear}`;
+    } else if (lastDaysMatch) {
+      const days = Math.max(1, parseInt(lastDaysMatch[1], 10));
+      const dFrom = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (days - 1));
+      fromStr = fmtDate(dFrom);
+      toStr = fmtDate(now);
+      periodTitle = `Últimos ${days} días (${fromStr} al ${toStr})`;
+    } else if (prompt.includes('hoy')) {
+      fromStr = fmtDate(now);
+      toStr = fromStr;
+      periodTitle = `Hoy (${fromStr})`;
+    } else if (prompt.includes('ayer')) {
+      const yest = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+      fromStr = fmtDate(yest);
+      toStr = fromStr;
+      periodTitle = `Ayer (${fromStr})`;
+    } else if (prompt.includes('esta semana') || prompt.includes('ultima semana')) {
+      const dFrom = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6);
+      fromStr = fmtDate(dFrom);
+      toStr = fmtDate(now);
+      periodTitle = `Últimos 7 días (${fromStr} al ${toStr})`;
+    } else if (prompt.includes('este ano')) {
+      fromStr = `${now.getFullYear()}-01-01`;
+      toStr = `${now.getFullYear()}-12-31`;
+      periodTitle = `Todo el año ${now.getFullYear()}`;
+    } else if (prompt.includes('ano pasado')) {
+      const py = now.getFullYear() - 1;
+      fromStr = `${py}-01-01`;
+      toStr = `${py}-12-31`;
+      periodTitle = `Todo el año ${py}`;
+    } else {
+      let month = now.getMonth();
+      const foundMonth = monthMap.find(([mName]) => prompt.includes(mName));
+      if (foundMonth) {
+        month = foundMonth[1];
+      } else if (prompt.includes('mes pasado')) {
+        month = now.getMonth() - 1;
+        if (month < 0) { month = 11; targetYear -= 1; }
+      }
 
-    if (filteredSalidas.length === 0) {
+      const is2ndQuincena = prompt.includes('2da') || prompt.includes('segunda');
+      const is1stQuincena = prompt.includes('1ra') || prompt.includes('primera');
+      const lastDayOfMonth = new Date(targetYear, month + 1, 0).getDate();
+
+      let dayFrom = 1;
+      let dayTo = lastDayOfMonth;
+      periodTitle = `${monthNames[month]} ${targetYear}`;
+
+      if (is2ndQuincena) {
+        dayFrom = 16;
+        periodTitle = `2da Quincena de ${monthNames[month]} ${targetYear}`;
+      } else if (is1stQuincena) {
+        dayTo = 15;
+        periodTitle = `1ra Quincena de ${monthNames[month]} ${targetYear}`;
+      }
+
+      fromStr = `${targetYear}-${pad(month + 1)}-${pad(dayFrom)}`;
+      toStr = `${targetYear}-${pad(month + 1)}-${pad(dayTo)}`;
+    }
+
+    const res = runCavaBotTool('consultar_ventas', { fecha_desde: fromStr, fecha_hasta: toStr });
+    if (!res || res.cantidadVentasOperaciones === 0) {
       return `
         📊 <strong>Ventas - ${periodTitle}</strong>
         <br><br>
-        No se registraron ventas en la base de datos para el período seleccionado (<strong>${fromStr}</strong> al <strong>${toStr}</strong>).
+        No se registraron ventas en el período <strong>${fromStr}</strong> al <strong>${toStr}</strong>.
       `;
     }
 
+    const des = res.desgloseCantidadVentas;
+    const bt = res.botellasPorTipo;
     return `
       📊 <strong>Ventas & Facturación - ${periodTitle}</strong>
       <div class="cavabot-card-stat">
-        <div style="margin-bottom:0.3rem;">💵 <strong>Facturación Total:</strong> <span class="text-gold" style="font-size:1.05rem; font-weight:bold;">${formatCurrency(totalFacturado)}</span></div>
-        <div style="margin-bottom:0.3rem;">🍷 <strong>Botellas Vendidas:</strong> <strong>${totalBotellas}</strong> unidades (${botMemb} por Membresía / ${botDirecta} Directas)</div>
-        <div style="margin-bottom:0.3rem;">📦 <strong>Operaciones de Venta:</strong> <strong>${totalOps}</strong> transacciones</div>
-        <div>📈 <strong>Ganancia Estimada FIFO:</strong> <span style="color:var(--emerald); font-weight:bold;">${formatCurrency(totalGanancia)}</span></div>
+        <div style="margin-bottom:0.35rem;">📦 <strong>Cantidad de Ventas:</strong> <strong class="text-gold" style="font-size:1.05rem;">${res.cantidadVentasOperaciones}</strong> operaciones <small class="text-muted">(${des.membresiaElite} Élite · ${des.membresiaSeleccion} Selección · ${des.ventaPorBotella} por Botella)</small></div>
+        <div style="margin-bottom:0.35rem;">💵 <strong>Facturación Total:</strong> <span class="text-gold" style="font-size:1.05rem; font-weight:bold;">${formatCurrency(res.totalFacturadoARS)}</span></div>
+        <div style="margin-bottom:0.35rem;">🍷 <strong>Botellas Vendidas:</strong> <strong>${res.totalBotellasVendidas}</strong> un. <small class="text-muted">(${bt.membresiaElite + bt.membresiaSeleccion} Membresía · ${bt.ventaPorBotella} Botella)</small></div>
+        <div>📈 <strong>Ganancia PEPS:</strong> <span style="color:var(--emerald); font-weight:bold;">${formatCurrency(res.gananciaNominalPEPS_ARS)}</span> (${res.margenPorcentaje}%)</div>
       </div>
     `;
   }
@@ -5951,11 +6480,11 @@
       const lowStockList = sortedArts.filter(a => {
         if (a.noReponer) return false;
         const m = getArticuloMetrics(a.id);
-        return m.stock < 12;
+        return m.stock <= 3;
       }).sort((a, b) => getArticuloMetrics(a.id).stock - getArticuloMetrics(b.id).stock);
 
       if (lowStockList.length === 0) {
-        return `✅ <strong>Estado de Stock Excelente:</strong> No hay vinos con stock bajo (< 12 botellas) pendientes de reposición.`;
+        return `✅ <strong>Estado de Stock Excelente:</strong> No hay vinos con stock bajo (&le; 3 botellas) pendientes de reposición.`;
       }
 
       let tableRows = lowStockList.slice(0, 7).map(a => {
