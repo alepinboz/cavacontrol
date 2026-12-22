@@ -778,30 +778,29 @@
     return isNaN(t) ? 0 : t;
   }
 
-  function getArticuloFifoBatches(articuloId, excludeSalidaId = null) {
+  function getSortedEntradasForArticulo(articuloId) {
+    return [...(state.entradas || [])]
+      .filter(e => String(e.articuloId) === String(articuloId))
+      .sort((a, b) => {
+        const dA = a.fecha ? parseFechaSortMs(String(a.fecha).substring(0, 10)) : 0;
+        const dB = b.fecha ? parseFechaSortMs(String(b.fecha).substring(0, 10)) : 0;
+        if (dA > 0 && dB > 0 && dA !== dB) return dA - dB;
+        return (Number(a.numeroCompra) || 0) - (Number(b.numeroCompra) || 0);
+      });
+  }
+
+  function getEntradaUnitCost(e, uxbDefault = 6) {
+    if (!e) return 0;
+    const isBotella = e.unidadEntrada === 'BOTELLA';
+    const pCaja = Number(e.precioCaja) || 0;
+    const cAdic = Number(e.costoAdicionalCaja) || 0;
+    const uxb = Number(uxbDefault) || 6;
+    return isBotella ? (pCaja + cAdic) : ((pCaja + cAdic) / uxb);
+  }
+
+  function getArticuloFifoBatches(articuloId, excludeSalidaId = null, targetFechaOverride = null) {
     const articulo = (state.articulos || []).find(a => String(a.id) === String(articuloId));
     const uxb = articulo ? (Number(articulo.uxb) || 6) : 6;
-
-    const entradas = [...(state.entradas || [])]
-      .filter(e => String(e.articuloId) === String(articuloId))
-      .sort((a, b) => (Number(a.numeroCompra) || 0) - (Number(b.numeroCompra) || 0));
-
-    const batches = entradas.map(e => {
-      const isBotella = e.unidadEntrada === 'BOTELLA';
-      const uComp = Number(e.unidadesSumadas) || (isBotella ? (Number(e.cantidadCajas) || 1) : ((Number(e.cantidadCajas) || 0) * uxb));
-      const pCaja = Number(e.precioCaja) || 0;
-      const cAdic = Number(e.costoAdicionalCaja) || 0;
-      const costoUnitario = isBotella ? (pCaja + cAdic) : ((pCaja + cAdic) / uxb);
-
-      return {
-        id: e.id,
-        numeroCompra: Number(e.numeroCompra) || 1,
-        fecha: e.fecha || '',
-        costoUnitarioBotella: costoUnitario,
-        compradas: uComp,
-        disponible: uComp
-      };
-    });
 
     const allArtSalidas = (state.salidas || [])
       .map((s, idx) => ({ s, idx }))
@@ -814,15 +813,58 @@
       });
 
     let targetPos = -1;
+    let targetSalida = null;
     if (excludeSalidaId !== null && excludeSalidaId !== undefined) {
       targetPos = allArtSalidas.findIndex(({ s }) => String(s.id) === String(excludeSalidaId));
+      if (targetPos >= 0) targetSalida = allArtSalidas[targetPos].s;
     }
 
-    // Si estamos costeando una salida histórica puntual (targetPos >= 0),
+    const refFechaRaw = targetFechaOverride || (targetSalida ? targetSalida.fecha : null);
+    const refDateStr = refFechaRaw ? String(refFechaRaw).trim().substring(0, 10) : '';
+    const isHistoricalEvaluation = targetPos >= 0 || !!targetFechaOverride;
+
+    const allSortedEntradas = getSortedEntradasForArticulo(articuloId);
+    let eligibleEntradas = allSortedEntradas;
+
+    // Para evaluar una venta en fecha T, solo considerar compras hechas hasta esa fecha (<= T).
+    // Así compras futuras (ej. diciembre a mayor costo) jamás alteran ventas pasadas (ej. septiembre).
+    if (isHistoricalEvaluation && /^\d{4}-\d{2}-\d{2}$/.test(refDateStr)) {
+      const upToDate = allSortedEntradas.filter(e => {
+        const eDate = String(e.fecha || '').trim().substring(0, 10);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(eDate)) return true;
+        return eDate <= refDateStr;
+      });
+      eligibleEntradas = upToDate.length > 0 ? upToDate : (allSortedEntradas.length > 0 ? [allSortedEntradas[0]] : []);
+    }
+
+    const batches = eligibleEntradas.map(e => {
+      const isBotella = e.unidadEntrada === 'BOTELLA';
+      const uComp = Number(e.unidadesSumadas) || (isBotella ? (Number(e.cantidadCajas) || 1) : ((Number(e.cantidadCajas) || 0) * uxb));
+      return {
+        id: e.id,
+        numeroCompra: Number(e.numeroCompra) || 1,
+        fecha: e.fecha || '',
+        costoUnitarioBotella: getEntradaUnitCost(e, uxb),
+        compradas: uComp,
+        disponible: uComp
+      };
+    });
+
+    // Si estamos costeando una salida puntual (targetPos >= 0),
     // SOLO descontar las salidas cronológicamente anteriores (nunca ventas futuras).
-    const priorSalidas = targetPos >= 0
-      ? allArtSalidas.slice(0, targetPos).map(({ s }) => s)
-      : allArtSalidas.filter(({ s }) => String(s.id) !== String(excludeSalidaId)).map(({ s }) => s);
+    let priorSalidas;
+    if (targetPos >= 0) {
+      priorSalidas = allArtSalidas.slice(0, targetPos).map(({ s }) => s);
+    } else if (targetFechaOverride && /^\d{4}-\d{2}-\d{2}$/.test(refDateStr)) {
+      const refMs = parseFechaSortMs(targetFechaOverride);
+      priorSalidas = allArtSalidas
+        .filter(({ s }) => String(s.id) !== String(excludeSalidaId) && parseFechaSortMs(s.fecha) <= refMs)
+        .map(({ s }) => s);
+    } else {
+      priorSalidas = allArtSalidas
+        .filter(({ s }) => String(s.id) !== String(excludeSalidaId))
+        .map(({ s }) => s);
+    }
 
     priorSalidas.forEach(s => {
       let cantPedida = Number(s.cantidadBotellas) || 0;
@@ -836,22 +878,20 @@
       }
     });
 
+    batches._eligibleEntradas = eligibleEntradas;
+    batches._uxb = uxb;
     return batches;
   }
 
-  function calculateFifoConsumption(articuloId, cantidadRequerida, precioUnitarioVenta, excludeSalidaId = null) {
-    const articulo = (state.articulos || []).find(a => String(a.id) === String(articuloId));
-    const batches = getArticuloFifoBatches(articuloId, excludeSalidaId);
+  function calculateFifoConsumption(articuloId, cantidadRequerida, precioUnitarioVenta, excludeSalidaId = null, targetFechaOverride = null) {
+    const batches = getArticuloFifoBatches(articuloId, excludeSalidaId, targetFechaOverride);
+    const eligibleEntradas = batches._eligibleEntradas || getSortedEntradasForArticulo(articuloId);
+    const uxb = batches._uxb || 6;
 
-    const validEntradaCosts = [...(state.entradas || [])]
-      .filter(e => String(e.articuloId) === String(articuloId))
-      .map(e => {
-        const uxb = articulo ? (Number(articulo.uxb) || 6) : 6;
-        const isBotella = e.unidadEntrada === 'BOTELLA';
-        return isBotella ? (Number(e.precioCaja || 0) + Number(e.costoAdicionalCaja || 0)) : ((Number(e.precioCaja || 0) + Number(e.costoAdicionalCaja || 0)) / uxb);
-      })
+    const validEligibleCosts = eligibleEntradas
+      .map(e => getEntradaUnitCost(e, uxb))
       .filter(c => c > 0);
-    const nonZeroFallbackCost = validEntradaCosts.length > 0 ? validEntradaCosts[validEntradaCosts.length - 1] : 0;
+    const nonZeroFallbackCost = validEligibleCosts.length > 0 ? validEligibleCosts[validEligibleCosts.length - 1] : 0;
 
     let restante = Math.max(0, Number(cantidadRequerida) || 0);
     let costoTotalFifo = 0;
@@ -879,24 +919,18 @@
     }
 
     if (restante > 0) {
-      const lastEntrada = [...(state.entradas || [])]
-        .filter(e => String(e.articuloId) === String(articuloId))
-        .sort((a, b) => (Number(b.numeroCompra) || 0) - (Number(a.numeroCompra) || 0))[0];
-      const uxb = articulo ? (Number(articulo.uxb) || 6) : 6;
-      const isBotella = lastEntrada ? lastEntrada.unidadEntrada === 'BOTELLA' : false;
-      let fallbackCost = lastEntrada
-        ? (isBotella ? (Number(lastEntrada.precioCaja || 0) + Number(lastEntrada.costoAdicionalCaja || 0)) : ((Number(lastEntrada.precioCaja || 0) + Number(lastEntrada.costoAdicionalCaja || 0)) / uxb))
-        : 0;
+      const lastEligibleEntrada = eligibleEntradas.length > 0 ? eligibleEntradas[eligibleEntradas.length - 1] : null;
+      let fallbackCost = lastEligibleEntrada ? getEntradaUnitCost(lastEligibleEntrada, uxb) : 0;
       if (fallbackCost === 0 && nonZeroFallbackCost > 0) {
         fallbackCost = nonZeroFallbackCost;
       }
 
       costoTotalFifo += (restante * fallbackCost);
       lotesDetalle.push({
-        numeroCompra: lastEntrada ? Number(lastEntrada.numeroCompra) : 0,
+        numeroCompra: lastEligibleEntrada ? Number(lastEligibleEntrada.numeroCompra) : 0,
         cantidad: restante,
         costoUnitario: fallbackCost,
-        fecha: lastEntrada ? lastEntrada.fecha : 'N/A'
+        fecha: lastEligibleEntrada ? lastEligibleEntrada.fecha : 'N/A'
       });
     }
 
@@ -934,7 +968,10 @@
     });
 
     if (shouldSave) {
-      saveState();
+      if (notify) {
+        logAuditoria('Salidas', 'Recálculo PEPS', `Se recalcularon las ganancias PEPS cronológicas en ${updatedCount} registros de ventas`);
+      }
+      saveState(true);
       renderAllViews();
     }
     if (notify) {
@@ -4151,7 +4188,7 @@
         const pPublico = latestEntrada ? (Number(latestEntrada.precioVentaPublico) || 0) : 0;
         const pClub = latestEntrada ? (Number(latestEntrada.precioVentaClub) || 0) : 0;
 
-        const fifo = calculateFifoConsumption(articuloId, cantidadBotellas, precioUnitario);
+        const fifo = calculateFifoConsumption(articuloId, cantidadBotellas, precioUnitario, null, fecha);
 
         state.salidas.push({
           id: generateUniqueId('sal'),
@@ -4203,7 +4240,7 @@
         const unitPricePerBottle = calc.totalBotellas > 0 ? (calc.precio / calc.totalBotellas) : 0;
         const transactionGroupId = Date.now().toString();
         calc.items.forEach((item, idx) => {
-          const fifo = calculateFifoConsumption(item.articuloId, item.cantidad, unitPricePerBottle);
+          const fifo = calculateFifoConsumption(item.articuloId, item.cantidad, unitPricePerBottle, null, fecha);
           const itemArt = state.articulos.find(a => String(a.id) === String(item.articuloId));
 
           state.salidas.push({
