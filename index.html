@@ -668,7 +668,7 @@
           <div class="section-toolbar" style="flex-wrap:wrap; gap:1rem;">
             <div class="search-box">
               <i data-lucide="search"></i>
-              <input type="text" id="search-stock" placeholder="Filtrar por bodega, etiqueta o cepa...">
+              <input type="text" id="search-stock" placeholder="Filtrar por bodega, etiqueta, cepa o código de membresía...">
             </div>
             <div class="toolbar-actions" style="display:flex; gap:0.5rem; flex-wrap:wrap; align-items:center;">
               <select id="filter-stock-estado" class="form-control" style="width:auto; padding:0.4rem 0.8rem;">
@@ -676,6 +676,11 @@
                 <option value="en_stock">En Stock (&gt; 3)</option>
                 <option value="stock_bajo">Stock Bajo (&le; 3)</option>
                 <option value="sin_stock">Sin Stock (0)</option>
+              </select>
+              <select id="filter-stock-membresia" class="form-control" style="width:auto; padding:0.4rem 0.8rem;">
+                <option value="">-- Membresía: Todas --</option>
+                <option value="si">En Membresía (Sí)</option>
+                <option value="no">Sin Membresía (No)</option>
               </select>
               <input type="number" id="filter-stock-costo-min" class="form-control" placeholder="Costo Mín ($)" style="width:130px; padding:0.4rem 0.6rem;">
               <input type="number" id="filter-stock-costo-max" class="form-control" placeholder="Costo Máx ($)" style="width:130px; padding:0.4rem 0.6rem;">
@@ -707,6 +712,7 @@
                     <th>Último Costo Unit. Botella</th>
                     <th>Costo Total Valorizado</th>
                     <th>Estado</th>
+                    <th>Membresías</th>
                   </tr>
                 </thead>
                 <tbody id="tbody-stock">
@@ -977,6 +983,6 @@
   <!-- TOAST NOTIFICATION -->
   <div id="toast-container" class="toast-container"></div>
 
-  <script src="app.js?v=7.2.6_cavabot_tools"></script>
+  <script src="app.js?v=7.2.7_peps_fix_stock_memb"></script>
 </body>
 </html>

@@ -500,9 +500,7 @@
     let modified = prorateHistoricalMembershipPrices();
 
     const sortedSalidas = [...state.salidas].sort((a, b) => {
-      const dA = a.fecha ? new Date(a.fecha.replace(' ', 'T')).getTime() : 0;
-      const dB = b.fecha ? new Date(b.fecha.replace(' ', 'T')).getTime() : 0;
-      return dA - dB;
+      return parseFechaSortMs(a.fecha) - parseFechaSortMs(b.fecha);
     });
 
     sortedSalidas.forEach(s => {
@@ -770,6 +768,16 @@
     return (state.entradas || []).filter(e => String(e.proveedorId) === String(proveedorId)).length;
   }
 
+  function parseFechaSortMs(fechaStr) {
+    if (!fechaStr) return 0;
+    let s = String(fechaStr).trim().replace(' ', 'T');
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+      s += 'T00:00:00';
+    }
+    const t = new Date(s).getTime();
+    return isNaN(t) ? 0 : t;
+  }
+
   function getArticuloFifoBatches(articuloId, excludeSalidaId = null) {
     const articulo = (state.articulos || []).find(a => String(a.id) === String(articuloId));
     const uxb = articulo ? (Number(articulo.uxb) || 6) : 6;
@@ -795,15 +803,28 @@
       };
     });
 
-    const salidas = [...(state.salidas || [])]
-      .filter(s => String(s.articuloId) === String(articuloId) && String(s.id) !== String(excludeSalidaId))
+    const allArtSalidas = (state.salidas || [])
+      .map((s, idx) => ({ s, idx }))
+      .filter(({ s }) => String(s.articuloId) === String(articuloId))
       .sort((a, b) => {
-        const dA = a.fecha ? new Date(a.fecha.replace(' ', 'T')).getTime() : 0;
-        const dB = b.fecha ? new Date(b.fecha.replace(' ', 'T')).getTime() : 0;
-        return dA - dB;
+        const dA = parseFechaSortMs(a.s.fecha);
+        const dB = parseFechaSortMs(b.s.fecha);
+        if (dA !== dB) return dA - dB;
+        return a.idx - b.idx;
       });
 
-    salidas.forEach(s => {
+    let targetPos = -1;
+    if (excludeSalidaId !== null && excludeSalidaId !== undefined) {
+      targetPos = allArtSalidas.findIndex(({ s }) => String(s.id) === String(excludeSalidaId));
+    }
+
+    // Si estamos costeando una salida histórica puntual (targetPos >= 0),
+    // SOLO descontar las salidas cronológicamente anteriores (nunca ventas futuras).
+    const priorSalidas = targetPos >= 0
+      ? allArtSalidas.slice(0, targetPos).map(({ s }) => s)
+      : allArtSalidas.filter(({ s }) => String(s.id) !== String(excludeSalidaId)).map(({ s }) => s);
+
+    priorSalidas.forEach(s => {
       let cantPedida = Number(s.cantidadBotellas) || 0;
       for (const batch of batches) {
         if (cantPedida <= 0) break;
@@ -898,9 +919,7 @@
     prorateHistoricalMembershipPrices();
 
     const sortedSalidas = [...state.salidas].sort((a, b) => {
-      const dA = a.fecha ? new Date(a.fecha.replace(' ', 'T')).getTime() : 0;
-      const dB = b.fecha ? new Date(b.fecha.replace(' ', 'T')).getTime() : 0;
-      return dA - dB;
+      return parseFechaSortMs(a.fecha) - parseFechaSortMs(b.fecha);
     });
 
     let updatedCount = 0;
@@ -923,9 +942,87 @@
     }
   };
 
+  function getArticuloMembresiasHistory(articuloId) {
+    const idStr = String(articuloId);
+    const seenCodes = new Map();
+
+    (state.membresias || []).forEach(m => {
+      const items = (m.items && m.items.length > 0)
+        ? m.items
+        : (m.articuloId ? [{ articuloId: m.articuloId, cantidad: m.cantidad || 1 }] : []);
+      const includesArt = items.some(it => String(it.articuloId) === idStr);
+      if (includesArt) {
+        const codigo = String(m.codigo || '').trim() || String(m.id);
+        const key = codigo.toUpperCase();
+        if (!seenCodes.has(key)) {
+          seenCodes.set(key, {
+            codigo,
+            tipo: m.tipo || 'Selección',
+            vigente: isMembresiaVigente(m)
+          });
+        }
+      }
+    });
+
+    // También revisar ventas históricas por si alguna membresía fue eliminada luego de venderse
+    (state.salidas || []).forEach(s => {
+      if (s.tipoVenta === 'MEMBRESIA' && String(s.articuloId) === idStr) {
+        const memb = s.membresiaId ? (state.membresias || []).find(m => String(m.id) === String(s.membresiaId)) : null;
+        if (memb) {
+          const codigo = String(memb.codigo || '').trim() || String(memb.id);
+          const key = codigo.toUpperCase();
+          if (!seenCodes.has(key)) {
+            seenCodes.set(key, {
+              codigo,
+              tipo: memb.tipo || 'Selección',
+              vigente: isMembresiaVigente(memb)
+            });
+          }
+        } else if (s.detalle) {
+          const detStr = String(s.detalle);
+          const openIdx = detStr.indexOf('[');
+          const closeIdx = detStr.indexOf(']', openIdx + 1);
+          if (openIdx !== -1 && closeIdx > openIdx) {
+            const inside = detStr.slice(openIdx + 1, closeIdx);
+            const dashIdx = inside.indexOf('-');
+            const codigo = (dashIdx !== -1 ? inside.slice(dashIdx + 1) : inside).trim();
+            if (codigo) {
+              const key = codigo.toUpperCase();
+              if (!seenCodes.has(key)) {
+                seenCodes.set(key, {
+                  codigo,
+                  tipo: detStr.toUpperCase().includes('ELITE') ? 'Élite' : 'Selección',
+                  vigente: false
+                });
+              }
+            }
+          }
+        }
+      }
+    });
+
+    const codigos = Array.from(seenCodes.values());
+    return {
+      enMembresia: codigos.length > 0,
+      codigos,
+      codigosTexto: codigos.map(c => c.codigo).join(', '),
+      exportTexto: codigos.length > 0 ? `Sí (${codigos.map(c => c.codigo).join(', ')})` : 'No'
+    };
+  }
+
   function getArticuloMetrics(articuloId) {
     const articulo = (state.articulos || []).find(a => String(a.id) === String(articuloId));
-    if (!articulo) return { stock: 0, ultimoPrecioCaja: 0, ultimoCostoAdicCaja: 0, ultimoCostoUnitario: 0, valorInventarioFifo: 0 };
+    if (!articulo) {
+      return {
+        stock: 0,
+        ultimoPrecioCaja: 0,
+        ultimoCostoAdicCaja: 0,
+        ultimoCostoUnitario: 0,
+        valorInventarioFifo: 0,
+        ultimoPrecioVentaPublico: 0,
+        ultimoPrecioVentaClub: 0
+      };
+    }
 
     const totalEntradasUnits = (state.entradas || [])
       .filter(e => String(e.articuloId) === String(articuloId))
@@ -937,9 +1034,11 @@
 
     const stock = Math.max(0, totalEntradasUnits - totalSalidasUnits);
 
-    const lastEntrada = [...(state.entradas || [])]
+    const sortedEntradasDesc = [...(state.entradas || [])]
       .filter(e => String(e.articuloId) === String(articuloId))
-      .sort((a, b) => (Number(b.numeroCompra) || 0) - (Number(a.numeroCompra) || 0))[0];
+      .sort((a, b) => (Number(b.numeroCompra) || 0) - (Number(a.numeroCompra) || 0));
+
+    const lastEntrada = sortedEntradasDesc[0];
 
     const ultimoPrecioCaja = lastEntrada ? Number(lastEntrada.precioCaja) || 0 : 0;
     const ultimoCostoAdicCaja = lastEntrada ? Number(lastEntrada.costoAdicionalCaja) || 0 : 0;
@@ -948,10 +1047,27 @@
 
     const ultimoCostoUnitario = isBotella ? (ultimoPrecioCaja + ultimoCostoAdicCaja) : ((ultimoPrecioCaja + ultimoCostoAdicCaja) / uxb);
 
+    const entWithPub = sortedEntradasDesc.find(e => Number(e.precioVentaPublico) > 0);
+    const entWithClub = sortedEntradasDesc.find(e => Number(e.precioVentaClub) > 0);
+    const ultimoPrecioVentaPublico = lastEntrada && Number(lastEntrada.precioVentaPublico) > 0
+      ? Number(lastEntrada.precioVentaPublico)
+      : (entWithPub ? Number(entWithPub.precioVentaPublico) : 0);
+    const ultimoPrecioVentaClub = lastEntrada && Number(lastEntrada.precioVentaClub) > 0
+      ? Number(lastEntrada.precioVentaClub)
+      : (entWithClub ? Number(entWithClub.precioVentaClub) : 0);
+
     const batches = getArticuloFifoBatches(articuloId);
     const valorInventarioFifo = batches.reduce((sum, b) => sum + (b.disponible * b.costoUnitarioBotella), 0);
 
-    return { stock, ultimoPrecioCaja, ultimoCostoAdicCaja, ultimoCostoUnitario, valorInventarioFifo };
+    return {
+      stock,
+      ultimoPrecioCaja,
+      ultimoCostoAdicCaja,
+      ultimoCostoUnitario,
+      valorInventarioFifo,
+      ultimoPrecioVentaPublico,
+      ultimoPrecioVentaClub
+    };
   }
 
   function getMembresiaCalculations(membresia) {
@@ -2147,15 +2263,18 @@
     const tbody = document.getElementById('tbody-stock');
     const searchVal = (document.getElementById('search-stock').value || '').toLowerCase();
     const estadoFilter = document.getElementById('filter-stock-estado') ? document.getElementById('filter-stock-estado').value : '';
+    const membFilter = document.getElementById('filter-stock-membresia') ? document.getElementById('filter-stock-membresia').value : '';
     const minCosto = document.getElementById('filter-stock-costo-min') && document.getElementById('filter-stock-costo-min').value !== '' ? parseFloat(document.getElementById('filter-stock-costo-min').value) : null;
     const maxCosto = document.getElementById('filter-stock-costo-max') && document.getElementById('filter-stock-costo-max').value !== '' ? parseFloat(document.getElementById('filter-stock-costo-max').value) : null;
 
     let totalValuation = 0;
 
     const list = getSortedArticulos().filter(a => {
+      const membHist = getArticuloMembresiasHistory(a.id);
       const matchSearch = a.bodega.toLowerCase().includes(searchVal) ||
         a.etiqueta.toLowerCase().includes(searchVal) ||
-        a.cepa.toLowerCase().includes(searchVal);
+        a.cepa.toLowerCase().includes(searchVal) ||
+        membHist.codigosTexto.toLowerCase().includes(searchVal);
 
       const metrics = getArticuloMetrics(a.id);
 
@@ -2168,15 +2287,19 @@
         matchEstado = metrics.stock === 0;
       }
 
+      let matchMemb = true;
+      if (membFilter === 'si') matchMemb = membHist.enMembresia;
+      else if (membFilter === 'no') matchMemb = !membHist.enMembresia;
+
       const costo = metrics.ultimoCostoUnitario || 0;
       const matchMin = minCosto === null || isNaN(minCosto) || costo >= minCosto;
       const matchMax = maxCosto === null || isNaN(maxCosto) || costo <= maxCosto;
 
-      return matchSearch && matchEstado && matchMin && matchMax;
+      return matchSearch && matchEstado && matchMemb && matchMin && matchMax;
     });
 
     if (list.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="11" class="text-center text-muted">No hay productos en inventario que coincidan con los filtros</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="12" class="text-center text-muted">No hay productos en inventario que coincidan con los filtros</td></tr>`;
       document.getElementById('stock-total-val').textContent = formatCurrency(0);
       return;
     }
@@ -2184,6 +2307,7 @@
     let html = '';
     list.forEach(a => {
       const metrics = getArticuloMetrics(a.id);
+      const membHist = getArticuloMembresiasHistory(a.id);
       const uxb = Number(a.uxb) || 1;
       const cajasEquiv = Math.floor(metrics.stock / uxb);
       const botellasSueltas = metrics.stock % uxb;
@@ -2202,6 +2326,14 @@
         estadoText = 'Stock Bajo';
       }
 
+      const membBadgesHtml = membHist.enMembresia
+        ? `<span class="badge badge-success" style="margin-right:3px;">Sí</span> ` +
+          membHist.codigos.map(c => {
+            const cClass = c.tipo && c.tipo.toLowerCase().includes('lit') ? 'badge-warning' : 'badge-info';
+            return `<span class="badge ${cClass}" style="margin:2px 2px 2px 0;" title="Membresía ${c.tipo} (${c.vigente ? 'Vigente' : 'Histórica'})">${c.codigo}</span>`;
+          }).join('')
+        : `<span class="text-muted">No</span>`;
+
       html += `
         <tr>
           <td><strong>${a.bodega}</strong></td>
@@ -2215,6 +2347,7 @@
           <td><strong class="text-gold">${formatCurrency(metrics.ultimoCostoUnitario)}</strong></td>
           <td><strong class="text-gold">${formatCurrency(totalVal)}</strong></td>
           <td><span class="badge ${badgeClass}">${estadoText}</span></td>
+          <td>${membBadgesHtml}</td>
         </tr>
       `;
     });
@@ -4814,7 +4947,7 @@
     'search-clientes', 'filter-clientes-provincia', 'filter-clientes-membresia',
     'search-articulos', 'filter-articulos-proveedor', 'filter-articulos-costo-min', 'filter-articulos-costo-max',
     'search-entradas', 'filter-entradas-proveedor', 'filter-entradas-desde', 'filter-entradas-hasta', 'sort-entradas-by',
-    'search-stock', 'filter-stock-estado', 'filter-stock-costo-min', 'filter-stock-costo-max',
+    'search-stock', 'filter-stock-estado', 'filter-stock-membresia', 'filter-stock-costo-min', 'filter-stock-costo-max',
     'search-salidas', 'filter-salidas-cliente', 'filter-salidas-tipo', 'filter-salidas-estado', 'filter-salidas-membresia', 'filter-salidas-desde', 'filter-salidas-hasta', 'sort-salidas-by',
     'search-auditoria', 'filter-auditoria-modulo'
   ].forEach(id => {
@@ -5036,25 +5169,34 @@
       });
     } else if (moduleName === 'stock') {
       title = 'Reporte de Inventario y Valorización de Stock';
-      headers = ['Bodega', 'Etiqueta', 'Cepa', 'Botellas Físicas', 'UxB', 'Cajas Equiv.', 'Último Costo Unit. ($)', 'Valor Total Inventario ($)', 'Estado'];
+      headers = ['Bodega', 'Etiqueta', 'Cepa', 'Botellas Físicas', 'UxB', 'Cajas Equiv.', 'Último Costo Unit. ($)', 'Valor Total Inventario ($)', 'Precio Venta Público ($)', 'Precio Venta BORRA CLUB ($)', 'Estado', 'En Membresía (Código)'];
       const searchVal = (document.getElementById('search-stock').value || '').toLowerCase();
       const estadoFilter = document.getElementById('filter-stock-estado') ? document.getElementById('filter-stock-estado').value : '';
+      const membFilter = document.getElementById('filter-stock-membresia') ? document.getElementById('filter-stock-membresia').value : '';
       const minCosto = document.getElementById('filter-stock-costo-min') && document.getElementById('filter-stock-costo-min').value !== '' ? parseFloat(document.getElementById('filter-stock-costo-min').value) : null;
       const maxCosto = document.getElementById('filter-stock-costo-max') && document.getElementById('filter-stock-costo-max').value !== '' ? parseFloat(document.getElementById('filter-stock-costo-max').value) : null;
       const list = getSortedArticulos().filter(a => {
-        const matchSearch = a.bodega.toLowerCase().includes(searchVal) || a.etiqueta.toLowerCase().includes(searchVal) || a.cepa.toLowerCase().includes(searchVal);
+        const membHist = getArticuloMembresiasHistory(a.id);
+        const matchSearch = a.bodega.toLowerCase().includes(searchVal) ||
+          a.etiqueta.toLowerCase().includes(searchVal) ||
+          a.cepa.toLowerCase().includes(searchVal) ||
+          membHist.codigosTexto.toLowerCase().includes(searchVal);
         const metrics = getArticuloMetrics(a.id);
         let matchEstado = true;
         if (estadoFilter === 'en_stock') matchEstado = metrics.stock > 3;
         else if (estadoFilter === 'stock_bajo') matchEstado = metrics.stock > 0 && metrics.stock <= 3;
         else if (estadoFilter === 'sin_stock') matchEstado = metrics.stock === 0;
+        let matchMemb = true;
+        if (membFilter === 'si') matchMemb = membHist.enMembresia;
+        else if (membFilter === 'no') matchMemb = !membHist.enMembresia;
         const costo = metrics.ultimoCostoUnitario || 0;
         const matchMin = minCosto === null || isNaN(minCosto) || costo >= minCosto;
         const matchMax = maxCosto === null || isNaN(maxCosto) || costo <= maxCosto;
-        return matchSearch && matchEstado && matchMin && matchMax;
+        return matchSearch && matchEstado && matchMemb && matchMin && matchMax;
       });
       rows = list.map(a => {
         const metrics = getArticuloMetrics(a.id);
+        const membHist = getArticuloMembresiasHistory(a.id);
         const uxb = Number(a.uxb) || 1;
         const cajasEquiv = Math.floor(metrics.stock / uxb);
         const botellasSueltas = metrics.stock % uxb;
@@ -5069,7 +5211,10 @@
           `${cajasEquiv} cj.${botellasSueltas > 0 ? ` + ${botellasSueltas} bot.` : ''}`,
           formatCurrency(metrics.ultimoCostoUnitario),
           formatCurrency(totalVal),
-          estadoText
+          metrics.ultimoPrecioVentaPublico > 0 ? formatCurrency(metrics.ultimoPrecioVentaPublico) : '-',
+          metrics.ultimoPrecioVentaClub > 0 ? formatCurrency(metrics.ultimoPrecioVentaClub) : '-',
+          estadoText,
+          membHist.exportTexto
         ];
       });
     } else if (moduleName === 'salidas') {
